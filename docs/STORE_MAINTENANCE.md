@@ -143,7 +143,9 @@ Cùng một worktree/profile có một writer. Reader tiếp tục thấy genera
    Đối chiếu `job`, `enumerated` và `bytes` với log trước. Khi thiếu dung
    lượng, giải phóng chỗ trên đúng volume hoặc tăng ngân sách của profile
    trước khi chạy lại. Kiểm scope và trạng thái nếu thấy
-   `STORE_RECOVERY_REQUIRED`.
+   `STORE_RECOVERY_REQUIRED`. Với `REVISION_DRAFT_SUPERSEDED`, chọn lại
+   generation đã từng active mà draft đang chờ, hoặc tạo scope mới cho
+   công việc đó.
 4. Nếu phải quay lại trong lúc chạy, dừng hoặc đợi writer. Lệnh restore
    có thể trả `STORE_MAINTENANCE` khi writer còn giữ lease. Dùng
    `store recover --target worktree --worktree-id <id> --report-only` để
@@ -158,7 +160,16 @@ Cùng một worktree/profile có một writer. Reader tiếp tục thấy genera
    khi công bố.
 
 Giữ các thư mục dẫn xuất theo lifecycle của owner. Một generation mới có
-thể tham chiếu SQLite của generation trước. Dọn theo kết quả kiểm phụ thuộc
-của owner và giữ lại log cùng manifest đã xác minh cho lần đối chiếu sau.
+thể tham chiếu SQLite của generation trước. Dùng job digest từ log index
+để yêu cầu báo cáo. Owner giữ các job cùng binding hiện hành và chỉ cho thu
+hồi job đã nghỉ theo catalog, policy epoch hoặc store incarnation.
+
+```powershell
+mce4d.exe store gc --worktree-id $worktree --profile-id $profile --revision-job $job --report-only
+mce4d.exe store gc --worktree-id $worktree --profile-id $profile --revision-job $job --apply --confirm
+```
+
+Báo cáo ghi `eligible` và `removed` cho job đã chọn. Áp dụng với scope đã
+đối chiếu và đủ lease bảo trì. Giữ log cùng manifest đã xác minh cho lần sau.
 Thay đổi repo nguồn hoặc records nằm ngoài thao tác dựng lại cache theo
 commit. [Bằng chứng XL10](superpowers/plans/2026-11-25-maps-index-repo-lon-100gb.md#xl10--bàn-giao-vận-hành-và-khả-năng-quay-lại).

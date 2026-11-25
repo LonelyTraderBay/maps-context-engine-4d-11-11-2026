@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **9/11**. Lượt nghiệm thu văn bản 100 GB đang chạy.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. **Hoàn tất 11/11 bước**. Windows đạt nghiệm thu văn bản 100 GB trên fixture sinh. Thời gian cập nhật một tệp vượt mục tiêu thử.
 
 ## Bảng theo dõi
 
@@ -24,9 +24,9 @@
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DONE | `xl05-incremental-receipt.json` |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DONE | `xl06-pilot-1gb-receipt.json`, `xl06-10gb-receipt.json` |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DONE | `xl07-layout-receipt.json` |
-| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | `xl08-30gb-receipt.json`, `xl08-many-files-receipt.json`, đang đo 100 GB |
+| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DONE | `xl08-100gb-receipt.json`, `xl08-30gb-receipt.json`, `xl08-many-files-receipt.json` |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | DONE | `xl09-dart-receipt.json` |
-| 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | Đã diễn tập rollback. Chờ kết quả quy mô XL08 để đối chiếu bàn giao. |
+| 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | DONE | `xl10-recovery-receipt.json` và `xl10-handover-receipt.json` |
 
 - Dùng `TODO`, `DOING`, `BLOCKED` hoặc `DONE` trong bảng. Mỗi lượt đo ghi `PASS`, `FAIL` hoặc `NOT_RUN`. Chỉ đánh `DONE` sau khi kiểm đủ tiêu chí của bước và gắn biên nhận. Nếu một phép thử thiếu điều kiện, ghi bước bị chặn, lý do, và điểm có thể tiếp tục.
 - Mỗi biên nhận ghi mã bước, ngày giờ và múi giờ, người chạy, commit Maps, SHA-256 binary, revision hoặc seed của dữ liệu đích, nền tảng và filesystem, cấu hình, lệnh tái lập, mã thoát, kết quả mong đợi và quan sát, giới hạn, vị trí log. Tách output từng lần chạy. Log chỉ chứa metadata được phép, số đo và hash.
@@ -315,11 +315,11 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Nơi làm việc** — Tiếp tục harness XL06 và đường native đã chọn ở XL07.
 
-- [ ] Chạy mốc **ít nhất 30.000.000.000 byte**. Diễn tập ngắt, phục hồi, thiếu đĩa ở workspace thử và truy vấn lúc nạp. Dùng peak thực để chốt budget cho lượt 100 GB.
-- [ ] Chạy một tải thiên về byte với **ít nhất 100.000.000.000 byte nguồn văn bản hợp lệ đã được lập index**. Chạy riêng tải nhiều tệp nhỏ với **hơn 100.000 đường dẫn đủ điều kiện** và công bố số tệp, byte, độ sâu, package thực tế của ca này. Ghi rõ đây là hai phép đo riêng. Trải từ khóa và phạm vi package đã biết xuyên các phần dữ liệu.
-- [ ] Đối chiếu đầy đủ membership, tổng nguồn, hash từng tệp, trạng thái published và truy vấn source theo revision. Báo riêng tệp không đủ điều kiện theo lý do. Kiểm namespace, package và biên lô bằng oracle.
-- [ ] Chạy lại ca sửa một tệp, đổi package ảnh hưởng rộng, no-op, chuyển branch, concurrent query và hủy/tiếp tục. Lưu số đo theo từng phase, p95 có số mẫu và số lỗi, peak RSS/đĩa, WAL/ảnh phục hồi và độ mới.
-- [ ] Ghi rõ nền tảng, filesystem, cấu hình, số tệp/package, throughput, mức trùng nội dung và phạm vi kết quả. Kiểm Windows native riêng. Mỗi kết luận về Linux/WSL2 cần biên nhận ở Linux/WSL2. Lặp tối thiểu thêm một ca resume tại mốc thấp hơn để kiểm hành vi độc lập với một lần chạy lớn thành công.
+- [x] Qua mốc **30.036.497.998 byte**. Kiểm quota, ngắt, phục hồi và truy vấn lúc nạp trên scope thử. Dùng số đĩa đỉnh đo thật để chốt preflight 100 GB.
+- [x] Công bố **100.036.497.998 byte văn bản** trên tải theo byte. Tải nhiều tệp nhỏ độc lập có **104.193 tệp văn bản** trên 62.123.598 byte và 1.565 nhóm đường dẫn sinh. Các nhóm đường dẫn là phạm vi oracle văn bản. Package Dart phân giải thực ở XL09.
+- [x] Đối chiếu toàn bộ đường dẫn, số byte và SHA-256 được phép của cả ba revision. Kiểm lượng tệp loại, danh mục và đổi namespace. CLI, MCP và Explorer HTTP đọc đúng đầu, giữa và cuối nhóm fixture.
+- [x] Qua các ca sửa một tệp, đổi toàn bộ namespace, no-op, chuyển về revision cha, đọc đồng thời, dừng và tiếp tục. Đo từng pha, đĩa/RAM/WAL, p95 và số lỗi. Ảnh khôi phục tương đương được tính để dự phòng dung lượng. Restore thực tế kiểm ở scope rollback XL10.
+- [x] Ghi Windows 11 Pro build 26300, NTFS NVMe, Go 1.27.4, Git 2.56.0.windows.2, số tệp và nhóm đường dẫn, byte nguồn sinh, kích thước pack và giới hạn phép thử. Resume lần nữa ở 30 GB và fixture nhỏ. Lượt Linux/WSL2 quy mô này `NOT_RUN`.
 
 **Qua bước khi** — Đạt tất cả các điều kiện trong bảng dưới. Được ghi `PASS` cho workload synthetic 100 GB nếu input thực sự đạt 100 GB và đủ oracle. Khả năng trên repo người dùng 100 GB cần một ca tương ứng. Nếu chỉ hoàn thành mốc thấp hơn, ghi mốc đã kiểm và lý do dừng.
 
@@ -339,11 +339,17 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Kết quả 30 GB** — 30.036.497.998 byte nguồn văn bản, 37.288 tệp nguồn và 37.377 mục khớp oracle trước và sau sửa. Chạy tiếp store lạnh 30 phút 37 giây với RSS đỉnh 464.494.592 byte và WAL đỉnh 19.409.352 byte. Số đĩa đỉnh toàn lượt gần 89,74 GB. Truy vấn đúng 30/30, p50 507 ms, p95 567 ms và một trang mỗi truy vấn. Cập nhật sau dừng 35,41 giây trên binary lô 96 mục. Lượt 100 GB dùng binary lô 256 mục đã qua oracle trên tải trên 100.000 tệp.
 
-**Preflight 100 GB đạt và đã chạy** — Dựa trên đỉnh khi tạo store 30 GB, dự báo khoảng 299 GB đĩa tăng thêm. Dự trù phần tương đương một ảnh khôi phục 224,51 GB và cộng 20% biên dự báo, làm tròn ngân sách 629 GB và giữ riêng 20 GiB dự phòng. Ổ `C:` có trên 722 GB trống trước khi chạy. Lượt 100 GB dùng nguồn sinh thật, có seed và Git tree oracle. Logger ghi tiến độ tạo pack và lập chỉ mục từng phút. Xem `xl08-100gb-preflight.json` và `xl08-scale-100gb.log`. Kết quả vẫn chờ công bố và đối chiếu.
+**Preflight 100 GB đạt** — Dựa trên đỉnh khi tạo store 30 GB, dự báo khoảng 299 GB đĩa tăng thêm. Dự trù phần tương đương một ảnh khôi phục 224,51 GB và cộng 20% biên dự báo, làm tròn ngân sách 629 GB và giữ riêng 20 GiB dự phòng. Ổ `C:` có trên 722 GB trống trước khi chạy. Lượt 100 GB dùng nguồn sinh thật, có seed và Git tree oracle. Logger ghi tiến độ tạo pack và lập chỉ mục từng phút. Xem `xl08-100gb-preflight.json` và `xl08-scale-100gb.log`.
 
-**Fixture 100 GB đã sẵn sàng** — Revision `c8552ef352211fafd5db3fa8f03ad563972a2993` từ bản sao Vittrade và seed `250611`. Sau 26 phút 39 giây, Git đã tạo và kiểm kê 110.648 tệp sinh, 1.729 nhóm đường dẫn, độ sâu bốn, 430.892.459 dòng vật lý và **100.000.000.000 byte nguồn sinh**. Pack và index của Git chiếm 27.036.945.092 byte. SHA-256 oracle sinh là `2a1ef41c5979e73d796756158d8b6c7c639eabd567b6e98f113d32966488233d`. Đây là biên nhận của dữ liệu đầu vào. Lượt lập chỉ mục đang xác minh quota, resume, publication và kết quả đọc.
+**Fixture 100 GB** — Revision `c8552ef352211fafd5db3fa8f03ad563972a2993` từ bản sao Vittrade và seed `250611`. Sau 26 phút 39 giây, Git đã tạo và kiểm kê 110.648 tệp sinh, 1.729 nhóm đường dẫn, độ sâu bốn, 430.892.459 dòng vật lý và **100.000.000.000 byte nguồn sinh**. Pack và index của Git chiếm 27.036.945.092 byte. SHA-256 oracle sinh là `2a1ef41c5979e73d796756158d8b6c7c639eabd567b6e98f113d32966488233d`.
 
-**Điểm chạy tiếp 100 GB** — Quota 131.072 byte từ chối trước lô đầu và giữ trạng thái chưa công bố. Sau khi tăng hạn mức, dừng ở 269.729.697 byte đã staged. Resume cold giữ job `70d55d58698875f62c892ce3d236bdd71ee1b554a8207d97f964440a22064c26`, đã staged 25.196.048.289 byte tại 32.017 mục được kiểm kê. Xem `xl08-scale-100gb.log`. Publication và kết quả oracle còn đang chờ.
+**Điểm chạy tiếp 100 GB** — Quota 131.072 byte từ chối trước lô đầu và giữ trạng thái chưa công bố. Sau khi tăng hạn mức, dừng ở 269.729.697 byte đã staged. Resume cold giữ job `70d55d58698875f62c892ce3d236bdd71ee1b554a8207d97f964440a22064c26`, đã staged 25.196.048.289 byte tại 32.017 mục được kiểm kê.
+
+**Publication 100 GB** — Generation `c36aceff-f815-4287-bec8-03417a4b5824` công bố **100.036.497.998 byte văn bản** trên **114.741 tệp**. Oracle đối chiếu đủ 114.830 mục trong 9,33 giây, sai khác 0. Ngoại lệ gồm 83 mục nhị phân và 6 mục do chính sách nội dung. Chạy tiếp kho lạnh mất **2 giờ 3 phút 15 giây**, trung bình 13,53 MB/s trên tổng byte đã công bố, gồm khoảng bốn phút niêm phong. RAM đỉnh 530.018.304 byte và WAL đỉnh 27.311.512 byte. Toàn lượt gồm phát sinh fixture, hồi quy và dọn dữ liệu cùng scope thử mất 2 giờ 36 phút 57 giây. Đĩa tăng đỉnh đo từ lúc preflight qua các lệnh thử khoảng **264,76 GB**, riêng đỉnh state trong lệnh đổi namespace 251.159.014.676 byte.
+
+**Đọc và cập nhật 100 GB** — CLI đúng 30/30 truy vấn, đều một trang, p50 0,512 giây và p95 **0,903 giây**. Ba probe CLI/MCP/Explorer HTTP xác minh đúng revision, SHA-256 và dải byte `[3,20)`. No-op giữ generation, đọc 0 byte từ Git và mất 854 ms. Khi sửa và dừng ở lô 256 mục, reader vẫn thấy generation cũ. Lượt chạy tiếp mất **113,39 giây**, gồm khoảng 59 giây trước inventory và Git shadow 27.036.880.249 byte. Chỉ đọc 3.461.757 byte blob ở lượt chạy tiếp. Chuyển về commit cũ khôi phục đúng generation. Di chuyển 110.648 tệp sinh sang namespace khác mất 115,06 giây, đọc 2.935.421 byte blob, đúng toàn bộ oracle và đúng 3/3 truy vấn tiếp theo.
+
+**Quyết định XL08** — `PASS_SYNTHETIC_TEXT_WINDOWS` trong `xl08-100gb-receipt.json`. Qua mốc nguồn, hash, truy vấn, RSS và thời gian nạp lạnh. `SMALL_EDIT_TARGET_MISSED` ghi riêng mức vượt 30 giây. Giữ một SQLite cho workload đã đo. Kết quả p95 thuộc ba loại truy vấn đã thử trên cache OS đã làm ấm. Từ khóa phổ biến với tập ứng viên lớn hoặc truy vấn cần fallback có thể đọc nhiều hơn. Số RAM/đĩa/thời gian ở 100 GB thuộc binary lô 256 của `8039b1e`. Hồi quy sau rà soát chạy riêng trên binary bàn giao và fixture native nhỏ hơn. Kết quả trên repo người dùng 100 GB, trên Linux/WSL2 hoặc về ngữ nghĩa Dart ở 100 GB cần biên nhận độc lập.
 
 Lệnh tái lập chạy trong worktree Maps trên Windows với thư mục fixture đã
 đóng gói `mce4d.exe` và `state-profile.exe`. Chọn bản sao Git XL00 đã có
@@ -378,14 +384,18 @@ go test -timeout 6h30m -count=1 -v ./tests/integration -run '^TestWindowsLargeRe
 
 **Nơi làm việc** — [tài liệu state profile](../../../tools/state_profile/README.md), [vận hành kho](../../STORE_MAINTENANCE.md), [đặc tả](../../../Maps-Context-Engine-4D_SPEC.md).
 
-- [ ] Ghi hướng dẫn nhận repo lớn, xem tiến độ, chạy tiếp, bổ sung dung lượng, chọn revision, đọc kết quả và kiểm tính đầy đủ. Có ví dụ lệnh đã chạy thật trên từng nền tảng công bố.
-- [ ] Thử nâng cấp từ profile cũ bằng bản sao, rollback khi job đang chạy hoặc đã publish, khôi phục backup và rebuild cache. Ghi giới hạn tương thích và cách nhận biết khi nào cần khôi phục.
-- [ ] Đối chiếu công bố với bảng biên nhận. Ghi riêng Windows/Linux, snapshot/working tree, văn bản/ngữ nghĩa và tải synthetic/repo thật. Chạy kiểm tra Go và đặc tả theo repo, gồm `go test ./...`, `go vet ./...` và `go run ./tools/spec_check`, sau khi chuẩn bị đúng fixture và toolchain. Ghi mọi skip có lý do.
-- [ ] Chốt giới hạn thực tế cho cấu hình đo. Ghi đĩa đỉnh, thời gian nạp đầu, thời gian cập nhật thường ngày, độ trễ tìm kiếm và trường hợp cần thêm tài nguyên. Cập nhật các số liệu trong đặc tả sau khi có bằng chứng.
+- [x] Ghi hướng dẫn Windows nhận commit, theo dõi, chạy tiếp, cấp thêm dung lượng và đối chiếu kết quả. Ví dụ CLI cho index, status, locate, backup, restore và GC đã chạy bằng fixture bản đóng gói.
+- [x] Thử nâng cấp và rollback trên hai bản sao. Restore báo bận khi writer còn giữ lease. Đã thử restore sau dừng và sau công bố, dựng lại cache đúng byte, giữ identity và epoch records trong quá trình dựng lại.
+- [x] Đối chiếu bằng chứng theo từng scope. `go test -p=2 -count=1 ./...`, `go vet -p=2 ./...`, `go run ./tools/spec_check`, 10 ca Windows native và ca tải 100,50 MB sau rà soát đều đạt. Tách ca cần fixture opt-in trong Go suite và chạy nghiệm thu native riêng. Linux/WSL2, giao diện trình duyệt Explorer, power-loss vật lý và ngữ nghĩa Dart toàn Flutter thuộc phạm vi `NOT_RUN`.
+- [x] Chốt số đo 100 GB và phạm vi Dart riêng. Cập nhật S27, S28, S43, tài liệu state profile và vận hành kho. Bàn giao trên nhánh Maps riêng với log, digest và commit từng phép đo.
 
 **Qua bước khi** — Người khác có thể tái lập kết quả từ receipt và hướng dẫn. Kết quả phát hành chỉ bao gồm những khả năng và quy mô có bằng chứng.
 
-**Chuẩn bị XL10** — Đã viết quy trình nhận commit, kiểm tiến độ, xác minh phạm vi, backup, restore và dựng lại cache theo commit. Native Windows kiểm được binary mới đọc generation XL04, restore bị chặn khi writer còn giữ lease, restore qua CLI sau khi dừng và sau khi công bố, rồi dựng lại đúng hash với identity và epoch của records giữ nguyên qua bước dựng cache. Binary XL04 từ chối head có `parent_binding`. Scope rollback độc lập giữ generation cũ. Bản mới trả `REVISION_INDEX_ACTIVE` rõ ràng cho lệnh index working-tree hoặc Watch trên cùng profile đang phục vụ commit. Cụm năm ca native đạt trong 101,57 giây. Xem `xl10-recovery-receipt.json`, [vận hành kho](../../STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows) và [hướng dẫn profile](../../../tools/state_profile/README.md#windows-revision-indexing). Số liệu cuối và cổng bàn giao chờ XL08.
+**Rollback và dựng lại cache** — Binary mới đọc generation XL04. Restore bị chặn khi writer đang giữ lease. Restore qua CLI thành công sau khi dừng và sau khi công bố. Dựng lại đúng SHA-256, giữ identity và epoch records trong bước dựng cache. Binary XL04 từ chối head có `parent_binding`. Scope rollback độc lập giữ generation cũ. Bản mới trả `REVISION_INDEX_ACTIVE` cho index working tree và Watch trên profile đang phục vụ commit. GC theo job digest đã kiểm report-only, yêu cầu xác nhận khi apply và giữ job đang được tham chiếu. [Vận hành kho](../../STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows) · [Hướng dẫn profile](../../../tools/state_profile/README.md#windows-revision-indexing)
+
+**Rà soát và hồi quy cuối** — Rà soát khác ngữ cảnh phát hiện bốn vấn đề cần sửa. Bản `ccb5d51` từ chối publish khi thiếu blob hoặc chỉ có LFS pointer, xác minh lại metadata Git rồi bỏ qua blob đã staged đủ, chạy tiếp phần tệp dang dở theo offset, từ chối draft đã mất head kỳ vọng và báo phục hồi khi artifact của head active biến mất. Có marker owner cho phép chủ động chọn lại revision từng active. Kho cha chỉ được mở cho đường tái sử dụng khi commit là Git parent. 10/10 ca native chạy trong 105,39 giây. Ca 100,50 MB, 4.254 mục sau sửa khớp oracle và qua quota, resume, đổi namespace cùng các probe CLI/MCP/Explorer HTTP. Lượt native này kiểm bộ sửa cuối. Số đo 100 GB nằm trong biên nhận của binary đo trước bộ sửa. Xem `xl10-handover-receipt.json`.
+
+**Giới hạn bàn giao** — Tổng nguồn đi qua nhiều lô. Ngân sách kho/scratch, đĩa trống, deadline và hạn mức từng tệp quyết định điều kiện chạy. Hạn mức từng tệp được kiểm trước bước phân loại nội dung. Mode Git và OID trước admission được đối chiếu trong oracle Git, còn manifest SQLite của phép đo đối chiếu đường dẫn, số byte, SHA-256 và nguyên nhân loại. Tên chỉ khác hoa thường bị cản ở lớp kho Windows. Truy vấn dày hoặc thiếu tiền tố FTS có thể đọc nhiều hơn các mẫu p95. Dùng biên nhận 100 GB để dự toán cho fixture tương tự và đo riêng repo thực.
 
 ## Ma trận chống bỏ sót
 
@@ -437,3 +447,8 @@ go test -timeout 6h30m -count=1 -v ./tests/integration -run '^TestWindowsLargeRe
 | 25/11/2026 | XL10 | TODO | Diễn tập sẵn rollback và cache rebuild bằng hai binary. Năm ca native đạt, chờ số đo XL08 trước khi chốt. | `xl10-recovery-receipt.json` |
 | 25/11/2026 | XL08 | DOING | Git tạo fixture 100 GB và xác minh cây với 110.648 tệp sinh. | Chờ quota, resume và xác minh toàn kho. |
 | 25/11/2026 | XL08 | DOING | Quota từ chối trước lô đầu. Đã dừng và chạy tiếp đúng job, staged hơn 25 GB. | `xl08-scale-100gb.log` |
+| 25/11/2026 | XL08 | DOING | Cùng job đã staged 50.174.081.953 byte trên 59.565 tệp nguồn. | Chờ niêm phong và oracle của toàn revision. |
+| 25/11/2026 | XL08 | DOING | Revision 100 GB đã công bố và đối chiếu 114.830 mục, sai khác 0. | Tiếp tục các ca cập nhật và đọc. |
+| 25/11/2026 | XL08 | DONE | Qua toàn bộ lượt 100 GB. 30/30 truy vấn đúng, p95 0,903 giây. Đổi namespace khớp oracle. Cập nhật sau dừng vượt mục tiêu 30 giây. | `xl08-100gb-receipt.json` |
+| 25/11/2026 | XL10 | DOING | Rà soát toàn nhánh phát hiện mất proof có thể fallback, draft cũ có thể đổi head và resume đọc lại tệp đã ghi. Source thiếu hoặc LFS phải từ chối trước publish. | Sửa và chạy hồi quy sau rà soát. |
+| 25/11/2026 | XL10 | DONE | Bốn vấn đề từ rà soát đã qua hồi quy. 10 ca native và lượt 100,50 MB đạt. Đặc tả và vận hành đã đối chiếu biên nhận 100 GB, Dart và rollback. | `xl10-handover-receipt.json` |

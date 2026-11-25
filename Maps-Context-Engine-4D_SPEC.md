@@ -4091,6 +4091,29 @@ Cohort là fixture workload, không giới hạn cam kết cho mọi repo cùng 
 
 T077/E989 đo XL150K gồm 150.000 tệp vượt L trên protected WSL2/ext4. Profile giữ 100.000-file cap; CLI trả bounded limit sau 27,627 s, 0 generation và source hash giữ nguyên. Query sau từ chối chỉ gồm status. Fact sets không tự bật. Result giữ unsupported_at_measured_cap, workload query/update/p95 NOT_RUN.
 
+### Nghiệm thu văn bản theo commit trên Windows
+
+Lượt XL08 trên Windows 11/NTFS NVMe dùng một SQLite, đọc Git theo lô và công
+bố head đã xác minh. Fixture kết hợp bản sao Vittrade với 100.000.000.000 byte
+nguồn sinh. Generation có 114.741 tệp và 100.036.497.998 byte văn bản. Oracle
+đối chiếu đúng cả 114.830 mục. Quota thấp từ chối trước lô đầu. Cùng job chạy
+tiếp sau khi tăng dung lượng và dừng có checkpoint.
+
+Lượt chạy tiếp nạp lạnh 2 giờ 3 phút 15 giây, RAM đỉnh cây tiến trình 530.018.304
+byte. CLI trả đúng 30/30 truy vấn đã làm ấm, một trang mỗi lần, p95 0,903 giây.
+CLI, MCP và Explorer HTTP đọc đúng ba dải byte ở đầu, giữa và cuối. Lượt không
+đổi dùng lại generation trong 854 ms, đọc Git 0 byte. Lượt chạy tiếp sau một
+sửa đổi mất 113,39 giây, vượt mục tiêu thử 30 giây. Chi phí cụ thể gồm tạo Git
+shadow khoảng 27,04 GB và đối chiếu membership. Ca đổi namespace khớp oracle
+sau 115,06 giây. Đĩa tăng đỉnh quan sát khoảng 264,76 GB. Giữ mốc đo này cho
+cấu hình Windows đã thử. Bảng S27 phía trên tiếp tục áp dụng cho các cohort
+graph và working-tree tương ứng.
+
+Biên nhận, giới hạn và cách tái lập ở
+[kế hoạch thử repo lớn](docs/superpowers/plans/2026-11-25-maps-index-repo-lon-100gb.md).
+Các kết quả ngữ nghĩa Dart có phạm vi riêng tại XL09. Bàn giao dùng quy trình
+[vận hành kho theo commit](docs/STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows).
+
 ## S28 — Đa ngôn ngữ và bản đồ contract
 
 ### Thứ tự hỗ trợ thực tế
@@ -4100,6 +4123,7 @@ T077/E989 đo XL150K gồm 150.000 tệp vượt L trên protected WSL2/ext4. Pr
 | Go | R1 | Defs/Uses/Selections, scopes, direct/interface/candidate refs | S04/S09 |
 | TypeScript/JavaScript/TSX/JSX | R2 ưu tiên đầu | Compiler/language-service symbol graph; imports/reexports/path alias/project references | `any`, dynamic import/runtime framework cần gaps |
 | Python | R2, trước nhãn dùng cho AI projects | AST declarations/imports; typed facts khi provider/version/profile được xác minh | Không hứa full binding cho monkey patch/dynamic imports/decorators |
+| Dart | XL09, Windows opt-in | Định nghĩa, tham chiếu và cạnh import/export/part trong nhóm package đã chụp | SDK/analyzer đã pin, tối đa 16 MiB, độ phủ partial theo dependency đã chụp |
 | HTTP/JSON Schema/Protobuf | R2 | Contract declaration, schema field, provider/consumer binding explicit | Không biến spec thành proof handler đã triển khai |
 | SQL MySQL trước | R2 | Static SQL/migration/table/column/view/procedure/trigger/event; dialect/engine profile | Dynamic SQL/catalog ngoài source không được tự biết |
 | AsyncAPI/message/cache contracts | R2 | Channel/message/send/receive/serialization và code binding có bằng chứng | Wildcard/env/routing/retention/ack cần cấu hình tương ứng |

@@ -267,7 +267,9 @@ Use a registered worktree and authorized profile with the approved Git
 executable recorded in policy by its absolute path and SHA-256. Keep the
 full 40-character commit ID. The worker opens a protected view of local
 Git objects, and a successful run publishes read-only text for that commit.
-The Git copy must contain all objects needed by the commit.
+The Git copy must contain all ordinary blob objects needed by the commit.
+An admitted path with a missing blob or Git LFS pointer stops
+publication and retains the previous generation.
 
 ```powershell
 $env:MCE4D_HOME = 'C:\MCE4D-Control\new-profile'
@@ -293,7 +295,8 @@ byte ranges. CLI, MCP and Explorer requests have output and page budgets.
 
 The repository can grow across batches. Per-file admission still uses the
 smaller `max_file_bytes` from runtime and policy. The runtime defaults
-to 2 MiB per file. The configured `max_worktree_cache_bytes` and mounted
+to 2 MiB per file. Admission checks file size before classifying its
+content. The configured `max_worktree_cache_bytes` and mounted
 volume constrain SQLite and Git scratch. The revision writer gives at
 most half that configured cache budget to its SQLite state. Set
 `index_timeout_ms` for the full cold operation using the prior run time,
@@ -305,6 +308,11 @@ binding when the commit, policy and source admission rules match.
 Run the same index command after a pause or after increasing disk capacity.
 Confirm the job identity and then `phase=published`. For routine lookup,
 prefer selective queries and follow the returned cursor for more matches.
+A modern 256-part draft resumes from its verified source frontier after
+reconciling Git metadata. Legacy drafts retain their original batch replay.
+An incomplete job whose expected active head changed reports
+`REVISION_DRAFT_SUPERSEDED`. A missing artifact of an authenticated active
+head requires recovery.
 `index` and `watch` for this same pair report `REVISION_INDEX_ACTIVE`
 when a current Git commit owns it. Choose a separate profile for the
 working-tree capture, or continue with an explicit commit.
