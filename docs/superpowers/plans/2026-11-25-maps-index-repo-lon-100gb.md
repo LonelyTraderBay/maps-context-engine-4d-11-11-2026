@@ -26,7 +26,7 @@
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DONE | `xl07-layout-receipt.json` |
 | 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | `xl08-30gb-receipt.json`, `xl08-many-files-receipt.json`, đang đo 100 GB |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | DONE | `xl09-dart-receipt.json` |
-| 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
+| 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | Đã diễn tập rollback. Chờ kết quả quy mô XL08 để đối chiếu bàn giao. |
 
 - Dùng `TODO`, `DOING`, `BLOCKED` hoặc `DONE` trong bảng. Mỗi lượt đo ghi `PASS`, `FAIL` hoặc `NOT_RUN`. Chỉ đánh `DONE` sau khi kiểm đủ tiêu chí của bước và gắn biên nhận. Nếu một phép thử thiếu điều kiện, ghi bước bị chặn, lý do, và điểm có thể tiếp tục.
 - Mỗi biên nhận ghi mã bước, ngày giờ và múi giờ, người chạy, commit Maps, SHA-256 binary, revision hoặc seed của dữ liệu đích, nền tảng và filesystem, cấu hình, lệnh tái lập, mã thoát, kết quả mong đợi và quan sát, giới hạn, vị trí log. Tách output từng lần chạy. Log chỉ chứa metadata được phép, số đo và hash.
@@ -364,6 +364,8 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Qua bước khi** — Người khác có thể tái lập kết quả từ receipt và hướng dẫn. Kết quả phát hành chỉ bao gồm những khả năng và quy mô có bằng chứng.
 
+**Chuẩn bị XL10** — Đã viết quy trình nhận commit, kiểm tiến độ, xác minh phạm vi, backup, restore và dựng lại cache theo commit. Native Windows kiểm được binary mới đọc generation XL04, restore bị chặn khi writer còn giữ lease, restore qua CLI sau khi dừng và sau khi công bố, rồi dựng lại đúng hash. Binary XL04 từ chối head có `parent_binding`; scope rollback độc lập giữ generation cũ. Bản mới trả `REVISION_INDEX_ACTIVE` rõ ràng cho lệnh index working-tree hoặc Watch trên cùng profile đang phục vụ commit. Xem `xl10-upgrade-rollback-cli.log`, [vận hành kho](../../STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows) và [hướng dẫn profile](../../../tools/state_profile/README.md#windows-revision-indexing). Số liệu cuối và cổng bàn giao chờ XL08.
+
 ## Ma trận chống bỏ sót
 
 | Yêu cầu | Bước kiểm | Bằng chứng cần có |
@@ -411,3 +413,4 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 | 25/11/2026 | XL08 | DOING | 30 GB qua quota, resume, oracle và 30/30 truy vấn. Lượt 100 GB đã vượt preflight và đang tạo pack. | `xl08-30gb-receipt.json`, `xl08-100gb-preflight.json` |
 | 25/11/2026 | XL09 | DOING | Lượt 100 GB đã khởi chạy. Chuẩn bị bộ phân tích Dart độc lập vì phụ thuộc XL05 đã đạt. | Ghim SDK/analyzer và kiểm luồng native. |
 | 25/11/2026 | XL09 | DONE | Hai package trong fixture khớp dựng sạch khi đổi dependency. Hai tệp Vittrade khớp byte Git, có 17 ký hiệu và 18 quan hệ. | `xl09-dart-receipt.json` |
+| 25/11/2026 | XL10 | TODO | Diễn tập sẵn rollback và cache rebuild bằng hai binary. Chờ số đo XL08 trước khi chốt. | `xl10-upgrade-rollback-cli.log` |

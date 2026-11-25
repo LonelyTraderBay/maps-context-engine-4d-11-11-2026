@@ -49,6 +49,9 @@ func configureNativeDependencies(deps *cli.Dependencies) {
 			err := compose.RunWindowsIndex(ctx, root, selected, worktree, profile, deps.CPUs, full, watch, func(value compose.NativeIndexProgress) error {
 				return progress(cli.IndexProgress(value))
 			})
+			if errors.Is(err, sqlite.ErrRevisionIndexActive) {
+				return cli.ErrRevisionIndexActive
+			}
 			return windowsStoreMaintenanceError(err)
 		}
 		deps.IndexRevision = func(ctx context.Context, request cli.RevisionIndexRequest, progress func(cli.RevisionIndexProgress) error) error {

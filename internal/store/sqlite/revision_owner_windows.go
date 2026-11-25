@@ -36,6 +36,7 @@ type WindowsRevisionBuildScope struct {
 }
 
 var ErrRevisionStale = errors.New("revision publication belongs to an older scope")
+var ErrRevisionIndexActive = errors.New("explicit Git revision already owns the index scope")
 
 type WindowsRevisionPublication struct {
 	Job                  string
