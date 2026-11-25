@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **8/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **9/11**. Lượt nghiệm thu văn bản 100 GB đang chạy.
 
 ## Bảng theo dõi
 
@@ -25,7 +25,7 @@
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DONE | `xl06-pilot-1gb-receipt.json`, `xl06-10gb-receipt.json` |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DONE | `xl07-layout-receipt.json` |
 | 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | `xl08-30gb-receipt.json`, `xl08-many-files-receipt.json`, đang đo 100 GB |
-| 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
+| 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | DONE | `xl09-dart-receipt.json` |
 | 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
 
 - Dùng `TODO`, `DOING`, `BLOCKED` hoặc `DONE` trong bảng. Mỗi lượt đo ghi `PASS`, `FAIL` hoặc `NOT_RUN`. Chỉ đánh `DONE` sau khi kiểm đủ tiêu chí của bước và gắn biên nhận. Nếu một phép thử thiếu điều kiện, ghi bước bị chặn, lý do, và điểm có thể tiếp tục.
@@ -343,13 +343,15 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Nơi làm việc** — [provider protocol](../../../internal/model/provider_stream.go), [mẫu provider TS/JS](../../../packages/ts-provider/provider.go), [plan phụ thuộc](../../../internal/indexer/partition.go).
 
-- [ ] Chốt Dart SDK/analyzer và package config đã ghim. Cố định byte đầu vào theo revision. Báo rõ thiếu dependency, generated input hoặc cấu hình làm giảm độ phủ.
-- [ ] Thêm oracle fixture Dart cho định nghĩa, tham chiếu, import, export, part, conditional import, trùng tên, alias và quan hệ qua package. Kiểm kết quả dùng đúng phạm vi cùng phiên bản SDK và không lẫn source revisions.
-- [ ] Nối provider theo luồng hiện có, xử lý từng package hoặc nhóm phụ thuộc cần phân tích cùng nhau. Tái sử dụng facts theo source, dependency, SDK/provider/schema/policy đã được kiểm. Nếu closure chưa rõ, phân tích lại phần có liên quan hoặc ghi gap cụ thể.
-- [ ] Kiểm thay đổi chữ ký ở package dùng chung, xóa định nghĩa, dependency đổi, cycles và invalidation nơi dùng. So toàn bộ facts trong phạm vi nghiệm thu với clean rebuild. Chạy fixture và Vittrade. Ghi độ phủ ngữ nghĩa độc lập với kết quả văn bản.
-- [ ] Chạy `go test ./internal/model ./internal/indexer ./internal/compose ./internal/store/sqlite/index`. Sau khi tạo package test Dart, ghi lệnh thật và biên nhận native của provider vào bảng.
+- [x] Ghim Dart SDK 3.13.2, analyzer 10.2.0, digest dữ liệu SDK và executable AOT. Profile tạo package config trong bộ đọc ảo. Tệp Vittrade được đọc từ object Git của commit đã ghim rồi đối chiếu với byte trong generation. Phụ thuộc ngoài capture và đầu vào sinh bị thiếu có gap.
+- [x] Oracle fixture đối chiếu phạm vi byte UTF-8, định nghĩa, tham chiếu, import, export, part, conditional import, tên trùng, alias và quan hệ qua hai package.
+- [x] Tích hợp Windows owner với luồng ProviderStart, ProviderBatch, ProviderDone và bước seal SQLite hiện có. Dùng toàn bộ nhóm package đã chọn làm đơn vị phân tích. Lượt không đổi dùng lại facts khi snapshot, profile, policy digest và epoch khớp. Khi SDK, cấu hình, nguồn hoặc dependency trong nhóm đổi, phân tích lại nhóm có liên quan.
+- [x] Đổi/xóa chữ ký dùng chung, đổi dependency và kiểm vòng import. Mọi package, symbol, relation, diagnostic của lượt cập nhật khớp dựng sạch. Kiểm Vittrade riêng trên đúng hai tệp package đã chọn.
+- [x] `dart pub get --offline`, `dart analyze`, `dart test/resolve_fixture.dart`, `go test -p=2 -count=1 ./internal/model ./internal/indexer ./internal/compose ./internal/store/sqlite/index ./packages/dart-provider` và `go test -timeout 8m -count=1 -v ./tests/integration -run '^TestWindowsPackagedDartSemantics$'` đều đạt. Xem `xl09-dart-receipt.json`.
 
 **Qua bước khi** — Đạt oracle phân giải ký hiệu và cập nhật đối chiếu cold rebuild trên phạm vi Dart đã công bố. Tuyên bố hỗ trợ ngữ nghĩa ở 100 GB cần một lượt đo ngữ nghĩa ở quy mô đó riêng.
+
+**Kết quả XL09** — `PASS_SCOPED_WINDOWS` tại `7b6a56a`. Lượt native hết 14,52 giây. Hai tệp package `vittrade_lints` ở commit Vittrade đã ghim có 2.368 byte khớp toàn bộ, 17 ký hiệu, 18 quan hệ và 20 chẩn đoán. Dependency bên ngoài có gap. Fixture hai package với bảy tệp kiểm đủ ca trên. Trong lượt cập nhật, 17 ký hiệu và 14 quan hệ cùng mọi facts còn lại khớp dựng sạch. Lượt không đổi giữ generation khi tạm cất worker đã duyệt. Dựng đầy đủ khi thiếu worker bị từ chối. Phạm vi chạy là profile Dart theo capture working tree đã niêm phong, tối đa 16 MiB nguồn mỗi nhóm, lấy byte commit cho Vittrade ở clone thử. Lệnh `--revision` tiếp tục công bố văn bản. Dart toàn bộ Flutter, ngữ nghĩa ở 100 GB và Dart trên Linux/WSL2 chưa được đo.
 
 ## XL10 — Bàn giao, vận hành và khả năng quay lại
 
@@ -407,3 +409,5 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 | 25/11/2026 | XL08 | DOING | Qua ca 104.193 tệp văn bản và thử quota, resume, CLI/MCP/Explorer trên tải nhỏ. | Lượt 30 GB đang chạy. 100 GB chờ số đĩa đỉnh. |
 | 25/11/2026 | XL08 | DOING | Lượt nhiều tệp khớp oracle và cập nhật sau resume 32,12 giây. 30 GB đang chạy lại từ điểm dừng. | `xl08-many-files-receipt.json`, `xl08-scale-30gb.log` |
 | 25/11/2026 | XL08 | DOING | 30 GB qua quota, resume, oracle và 30/30 truy vấn. Lượt 100 GB đã vượt preflight và đang tạo pack. | `xl08-30gb-receipt.json`, `xl08-100gb-preflight.json` |
+| 25/11/2026 | XL09 | DOING | Lượt 100 GB đã khởi chạy. Chuẩn bị bộ phân tích Dart độc lập vì phụ thuộc XL05 đã đạt. | Ghim SDK/analyzer và kiểm luồng native. |
+| 25/11/2026 | XL09 | DONE | Hai package trong fixture khớp dựng sạch khi đổi dependency. Hai tệp Vittrade khớp byte Git, có 17 ký hiệu và 18 quan hệ. | `xl09-dart-receipt.json` |
