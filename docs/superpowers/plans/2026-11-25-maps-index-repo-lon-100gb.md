@@ -24,7 +24,7 @@
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DONE | `xl05-incremental-receipt.json` |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DONE | `xl06-pilot-1gb-receipt.json`, `xl06-10gb-receipt.json` |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DONE | `xl07-layout-receipt.json` |
-| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | Lượt 30 GB đang chạy, tải trên 100.000 tệp đã khớp oracle |
+| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | `xl08-30gb-receipt.json`, `xl08-many-files-receipt.json`, đang đo 100 GB |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
 | 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
 
@@ -333,7 +333,11 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Tải độc lập nhiều tệp nhỏ** — 100.100 tệp Dart sinh 256 byte/tệp, 1.565 nhóm đường dẫn, độ sâu bốn thành phần. Kho công bố **104.193 tệp văn bản**, **104.282 mục** và **62.123.598 byte** tính cả bản sao Vittrade. Mọi đường dẫn, kích thước và hash thuộc scope đều khớp oracle. Phiên đầu dùng 37,05 giây nạp lạnh, 94,69 giây chạy lại sửa một tệp. Tăng SQLite pager cache giữ nguyên kiểm Merkle, giảm I/O kernel đọc quan sát từ 140,13 GB còn 1,61 GB và thời gian cập nhật còn 48,41 giây. Tra cứu và xác minh theo nhóm, ghi membership theo lô, rồi tăng lô metadata mới từ 96 lên 256 mục. Lượt cuối tiếp tục đúng job trong 32,12 giây, kiểm lại 0 sai khác trước và sau sửa. Draft tạo trước tiếp tục giữ cấu hình lô 96. Mục tiêu 30 giây còn vượt 2,12 giây ở fixture nhiều tệp. Xem `xl08-many-files-receipt.json`. Log `xl08-many-files.log`, `xl08-many-files-cache32.log`, `xl08-many-files-set-lookup.log`. Nhóm đường dẫn tổng hợp dùng cho kiểm membership, độ phủ phân giải package Dart thuộc XL09.
 
-**Preflight 30 GB** — Volume `C:` còn 728.106.213.376 byte, dành ngân sách tăng thêm 220 GB và dự phòng 20 GiB. Dùng dự báo XL06 có chỗ cho phần nguồn phát sinh, kho, WAL, scratch và dung lượng khôi phục dự kiến. Fixture dùng pack tạo theo luồng, dự kiến giảm lượng đĩa so với phép đo có working tree đầy đủ. Fixture có 33.195 tệp sinh, 519 nhóm đường dẫn, 129.273.868 dòng vật lý, object Git đóng pack 8.265.665.714 byte. Thử thiếu quota SQLite trên đúng job đã chặn trước lô đầu. Tiếp tục với đủ dung lượng, dừng sau 269.729.697 byte đã staged rồi chạy lại cùng job. Log `xl08-scale-30gb.log` ghi lần chạy hiện tại. Lượt 100 GB chỉ khởi chạy sau khi test 30 GB qua oracle và preflight mới đạt.
+**Preflight 30 GB** — Volume `C:` còn 728.106.213.376 byte, dành ngân sách tăng thêm 220 GB và dự phòng 20 GiB. Dùng dự báo XL06 có chỗ cho phần nguồn phát sinh, kho, WAL, scratch và dung lượng khôi phục dự kiến. Fixture dùng pack tạo theo luồng, dự kiến giảm lượng đĩa so với phép đo có working tree đầy đủ. Fixture có 33.195 tệp sinh, 519 nhóm đường dẫn, 129.273.868 dòng vật lý, object Git đóng pack 8.265.665.714 byte. Thử thiếu quota SQLite trên đúng job đã chặn trước lô đầu. Tiếp tục với đủ dung lượng, dừng sau 269.729.697 byte đã staged rồi chạy lại cùng job. Ca 30 GB đã qua. Log `xl08-scale-30gb.log` và `xl08-30gb-receipt.json` giữ kết quả.
+
+**Kết quả 30 GB** — 30.036.497.998 byte nguồn văn bản, 37.288 tệp nguồn và 37.377 mục khớp oracle trước và sau sửa. Chạy tiếp store lạnh 30 phút 37 giây với RSS đỉnh 464.494.592 byte và WAL đỉnh 19.409.352 byte. Số đĩa đỉnh toàn lượt gần 89,74 GB. Truy vấn đúng 30/30, p50 507 ms, p95 567 ms và một trang mỗi truy vấn. Cập nhật sau dừng 35,41 giây trên binary lô 96 mục. Lượt 100 GB dùng binary lô 256 mục đã qua oracle trên tải trên 100.000 tệp.
+
+**Preflight 100 GB đạt và đã chạy** — Dựa trên đỉnh khi tạo store 30 GB, dự báo khoảng 299 GB đĩa tăng thêm. Dự trù phần tương đương một ảnh khôi phục 224,51 GB và cộng 20% biên dự báo, làm tròn ngân sách 629 GB và giữ riêng 20 GiB dự phòng. Ổ `C:` có trên 722 GB trống trước khi chạy. Lượt 100 GB dùng nguồn sinh thật, có seed và Git tree oracle. Logger ghi tiến độ tạo pack và lập chỉ mục từng phút. Xem `xl08-100gb-preflight.json` và `xl08-scale-100gb.log`. Kết quả vẫn chờ công bố và đối chiếu.
 
 ## XL09 — Nghiệm thu ngữ nghĩa Dart theo phạm vi đã phân tích
 
@@ -402,3 +406,4 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 | 25/11/2026 | XL08 | DOING | Bắt đầu preflight cho 30 GB, tải nhiều tệp và quy trình ngắt thử. | Chốt số đo 30 GB trước khi quyết định budget 100 GB. |
 | 25/11/2026 | XL08 | DOING | Qua ca 104.193 tệp văn bản và thử quota, resume, CLI/MCP/Explorer trên tải nhỏ. | Lượt 30 GB đang chạy. 100 GB chờ số đĩa đỉnh. |
 | 25/11/2026 | XL08 | DOING | Lượt nhiều tệp khớp oracle và cập nhật sau resume 32,12 giây. 30 GB đang chạy lại từ điểm dừng. | `xl08-many-files-receipt.json`, `xl08-scale-30gb.log` |
+| 25/11/2026 | XL08 | DOING | 30 GB qua quota, resume, oracle và 30/30 truy vấn. Lượt 100 GB đã vượt preflight và đang tạo pack. | `xl08-30gb-receipt.json`, `xl08-100gb-preflight.json` |

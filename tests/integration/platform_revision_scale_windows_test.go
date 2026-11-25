@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,7 +138,9 @@ func TestWindowsLargeRevisionScale(t *testing.T) {
 			t.Fatal(err)
 		}
 		buffered := bufio.NewWriterSize(input, 256<<10)
-		files, err = revisionscale.StreamCommit(ctx, buffered, scaleRevisionBase, size, smallFiles, scaleFixtureSeed)
+		report := scaleStreamProgress{Writer: buffered, previous: time.Now(),
+			report: func(n int64) { t.Logf("fixture Git stream bytes_sent=%d elapsed=%s", n, time.Since(start)) }}
+		files, err = revisionscale.StreamCommit(ctx, &report, scaleRevisionBase, size, smallFiles, scaleFixtureSeed)
 		if err == nil {
 			err = buffered.Flush()
 		}
@@ -209,9 +212,12 @@ func TestWindowsLargeRevisionScale(t *testing.T) {
 		build := func(oid, label string) []byte {
 			t.Helper()
 			cmd := command("index", "--worktree-id", binding.worktree, "--profile-id", binding.profile, "--revision", oid)
-			timing := scalePhaseTimes{start: time.Now(), times: make(map[string]time.Duration), report: func(elapsed time.Duration, phase string) {
-				t.Logf("%s phase=%s after=%s", label, phase, elapsed)
-			}}
+			timing := scalePhaseTimes{start: time.Now(), times: make(map[string]time.Duration),
+				phase: func(elapsed time.Duration, phase string) { t.Logf("%s phase=%s after=%s", label, phase, elapsed) },
+				progress: func(line string) {
+					t.Logf("%s ongoing %s", label, line)
+				},
+			}
 			out, stats, err := measureRevisionCommand(ctx, f.root, reserve, cmd, &timing)
 			t.Logf("%s revision=%s resources=%+v", label, oid, stats)
 			t.Logf("%s phase_start_after_launch=%v", label, timing.times)
@@ -336,6 +342,24 @@ func TestWindowsLargeRevisionScale(t *testing.T) {
 	}, repo)
 }
 
+type scaleStreamProgress struct {
+	io.Writer
+	written  int64
+	previous time.Time
+	report   func(int64)
+}
+
+func (s *scaleStreamProgress) Write(data []byte) (int, error) {
+	n, err := s.Writer.Write(data)
+	s.written += int64(n)
+	now := time.Now()
+	if now.Sub(s.previous) >= time.Minute {
+		s.previous = now
+		s.report(s.written)
+	}
+	return n, err
+}
+
 func scaleQuotaAndPause(t *testing.T, ctx context.Context, f windowsRevisionFixture, binding windowsRevisionTestBinding, revision string,
 	gitBudget, pauseAt int64, build func(string, string) []byte) {
 	t.Helper()
@@ -388,10 +412,12 @@ func scaleQuotaAndPause(t *testing.T, ctx context.Context, f windowsRevisionFixt
 }
 
 type scalePhaseTimes struct {
-	start  time.Time
-	times  map[string]time.Duration
-	tail   []byte
-	report func(time.Duration, string)
+	start        time.Time
+	times        map[string]time.Duration
+	tail         []byte
+	lastProgress time.Duration
+	phase        func(time.Duration, string)
+	progress     func(string)
 }
 
 func (s *scalePhaseTimes) Write(data []byte) (int, error) {
@@ -402,13 +428,18 @@ func (s *scalePhaseTimes) Write(data []byte) (int, error) {
 			s.tail = s.tail[:copy(s.tail, s.tail[start:])]
 			return len(data), nil
 		}
-		_, phase, ok := strings.Cut(string(line), " phase=")
+		raw := string(line)
+		_, phase, ok := strings.Cut(raw, " phase=")
 		if ok {
 			name, _, _ := strings.Cut(phase, " ")
+			elapsed := time.Since(s.start)
 			if _, seen := s.times[name]; !seen {
-				elapsed := time.Since(s.start)
 				s.times[name] = elapsed
-				s.report(elapsed, name)
+				s.phase(elapsed, name)
+			}
+			if name == "staging" && elapsed-s.lastProgress >= time.Minute {
+				s.lastProgress = elapsed
+				s.progress(raw)
 			}
 		}
 		start = len(s.tail) - len(rest)
