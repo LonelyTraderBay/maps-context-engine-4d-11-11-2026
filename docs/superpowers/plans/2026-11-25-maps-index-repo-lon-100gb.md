@@ -257,6 +257,8 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 
 **Kết quả XL05** — PASS Windows native/NTFS trong `xl05-incremental-receipt.json`. Hai bản thử đều dẫn xuất từ bản sao Vittrade. So 4.182 mục, mọi hash, kết quả tìm chính xác và byte đọc mẫu giữa cập nhật và rebuild sạch. Ca thêm/xóa/đổi tên ghi 39 byte mới, bỏ đường dẫn cũ và dùng lại byte của tệp đổi tên. Đổi chính sách làm generation cũ hết quyền và dữ liệu mới khớp rebuild độc lập. Chuyển ngược revision dùng dựng sạch, thiếu commit giữ generation đang phục vụ. Watch working tree trên Windows kiểm lại nguồn mỗi lượt polling và đã công bố sửa đổi mà không cần tín hiệu từ hệ thống tệp. Giao diện kiểm working tree của snapshot commit trả `unknown`.
 
+Biên nhận XL05 giữ SHA-256 và log của binary đã đo. Thư mục binary XL05 được dùng lại khi chuẩn bị pilot XL06. Để tái lập XL05, dựng từ commit `3cb7cd0` rồi chạy các lệnh trong biên nhận.
+
 | Ca | Byte nguồn ghi | Hàng FTS mới | Lượt mở blob Git | Byte blob đưa vào bộ quét | Thời gian CLI |
 |---|---:|---:|---:|---:|---:|
 | Sửa một tệp | 54 | 1 | 91 | 2.935.529 | 3,75 giây |
@@ -340,6 +342,21 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 **Preflight 100 GB đạt và đã chạy** — Dựa trên đỉnh khi tạo store 30 GB, dự báo khoảng 299 GB đĩa tăng thêm. Dự trù phần tương đương một ảnh khôi phục 224,51 GB và cộng 20% biên dự báo, làm tròn ngân sách 629 GB và giữ riêng 20 GiB dự phòng. Ổ `C:` có trên 722 GB trống trước khi chạy. Lượt 100 GB dùng nguồn sinh thật, có seed và Git tree oracle. Logger ghi tiến độ tạo pack và lập chỉ mục từng phút. Xem `xl08-100gb-preflight.json` và `xl08-scale-100gb.log`. Kết quả vẫn chờ công bố và đối chiếu.
 
 **Fixture 100 GB đã sẵn sàng** — Revision `c8552ef352211fafd5db3fa8f03ad563972a2993` từ bản sao Vittrade và seed `250611`. Sau 26 phút 39 giây, Git đã tạo và kiểm kê 110.648 tệp sinh, 1.729 nhóm đường dẫn, độ sâu bốn, 430.892.459 dòng vật lý và **100.000.000.000 byte nguồn sinh**. Pack và index của Git chiếm 27.036.945.092 byte. SHA-256 oracle sinh là `2a1ef41c5979e73d796756158d8b6c7c639eabd567b6e98f113d32966488233d`. Đây là biên nhận của dữ liệu đầu vào. Lượt lập chỉ mục đang xác minh quota, resume, publication và kết quả đọc.
+
+Lệnh tái lập chạy trong worktree Maps trên Windows với thư mục fixture đã
+đóng gói `mce4d.exe` và `state-profile.exe`. Chọn bản sao Git XL00 đã có
+`source-oracle.ndjson` cùng cấp với thư mục `repo`. Chọn dung lượng từ
+phép đo của volume đang dùng. Các giá trị dưới là lượt đã ghi log.
+
+```powershell
+$env:MCE4D_XL04_CLI_COPY = '<absolute-xl00-directory>\repo'
+$env:MCE4D_XL04_GIT = '<absolute-approved-git-exe>'
+$env:MCE4D_WIN_PACKAGE_FIXTURE = '<absolute-package-directory>'
+$env:MCE4D_XL06_DECIMAL_BYTES = '100000000000'
+$env:MCE4D_XL06_VOLUME_BUDGET = '629000000000'
+$env:MCE4D_XL08_WINDOW = '6h'
+go test -timeout 6h30m -count=1 -v ./tests/integration -run '^TestWindowsLargeRevisionScale$'
+```
 
 ## XL09 — Nghiệm thu ngữ nghĩa Dart theo phạm vi đã phân tích
 
