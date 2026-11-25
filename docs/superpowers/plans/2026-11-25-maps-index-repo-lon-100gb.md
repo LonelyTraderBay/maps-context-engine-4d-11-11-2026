@@ -1,0 +1,319 @@
+# Kế hoạch triển khai Maps cho repo lớn đến mốc nghiệm thu 100 GB
+
+> Khi triển khai theo file này, dùng `superpowers:executing-plans` và cập nhật từng ô kiểm cùng bằng chứng. Mỗi việc có điều kiện bắt đầu và nghiệm thu riêng.
+
+**Mục tiêu** — Lập chỉ mục nguyên byte cho toàn bộ mã nguồn trong phạm vi được phép đọc, bỏ trần cố định ở cấp repo trên đường lập index mới và nghiệm thu một revision có ít nhất **100.000.000.000 byte mã nguồn văn bản**.
+
+**Kiến trúc** — Xử lý Git tree và nội dung theo lô có điểm tiếp tục. Tạo index dẫn xuất trong vùng làm việc được bảo vệ, niêm phong dữ liệu sau khi kiểm và công bố theo revision bằng một lần đổi con trỏ active. Giữ một kho dẫn xuất trong pilot và đo trước khi tách vật lý. Tìm kiếm toàn văn, cập nhật tăng dần và phân tích ngữ nghĩa có cổng nghiệm thu riêng.
+
+**Công nghệ** — Go `1.27.4`, Git, SQLite WAL/FTS5, cơ chế quyền và lease hiện có của Maps, CLI/MCP/Explorer. Nghiệm thu đầu tiên trên Windows native/NTFS, nền tảng đã chạy thử Vittrade. Ghi kết quả Linux/WSL2 ext4 riêng khi có lần chạy thật trên nền tảng đó.
+
+**Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
+
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **2/11** và nghiệm thu 100 GB **NOT_RUN**.
+
+## Bảng theo dõi
+
+| Thứ tự | Mã | Công việc | Phụ thuộc đạt | Trạng thái | Bằng chứng của bước |
+|---:|---|---|---|---|---|
+| 1 | XL00 | Đo baseline và xác lập ngân sách | — | DONE | Biên nhận XL00-c0e00f28 ở dưới |
+| 2 | XL01 | Kiểm kê theo revision và kiểm chứng byte nguồn | XL00 | DONE | Biên nhận XL01 trong mục bên dưới |
+| 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DOING | — |
+| 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | TODO | — |
+| 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | TODO | — |
+| 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | TODO | — |
+| 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | TODO | — |
+| 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | TODO | — |
+| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | TODO | — |
+| 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
+| 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
+
+- Dùng `TODO`, `DOING`, `BLOCKED` hoặc `DONE` trong bảng. Mỗi lượt đo ghi `PASS`, `FAIL` hoặc `NOT_RUN`. Chỉ đánh `DONE` sau khi kiểm đủ tiêu chí của bước và gắn biên nhận. Nếu một phép thử thiếu điều kiện, ghi bước bị chặn, lý do, và điểm có thể tiếp tục.
+- Mỗi biên nhận ghi mã bước, ngày giờ và múi giờ, người chạy, commit Maps, SHA-256 binary, revision hoặc seed của dữ liệu đích, nền tảng và filesystem, cấu hình, lệnh tái lập, mã thoát, kết quả mong đợi và quan sát, giới hạn, vị trí log. Tách output từng lần chạy. Log chỉ chứa metadata được phép, số đo và hash.
+- Khi bắt đầu một việc, đổi trạng thái ở bảng rồi ghi một dòng nhật ký. Mỗi bước đã sửa code đi theo chuỗi **test đỏ → sửa nhỏ → test xanh → kiểm native áp dụng → biên nhận**. Dùng `go test -count=1 -v` với package và `-run` ghi trong từng mục để thấy test thực sự chạy. Sau khi hoàn tất, đánh dấu ô đã kiểm, gắn biên nhận, chốt snapshot theo quy trình repo và ghi việc kế tiếp.
+- Nếu bị chặn, thêm **lý do, số đã đo, dữ liệu cần bổ sung và lệnh tiếp tục** vào nhật ký. Chỉ dừng công việc phụ thuộc vào phần bị chặn. Khi mở lại tracker, tiếp tục ô đầu tiên chưa xong của bước đang làm.
+- Lưu `receipt.json`, log đã lọc, phiên bản đầu vào và `metrics.json` vào output riêng của mỗi lượt. Receipt có các trường `step`, `status`, `maps_commit`, `binary_sha256`, `target_revision` hoặc `fixture_seed`, `platform`, `filesystem`, `command`, `exit_code`, `expected`, `actual` và `evidence_paths`. Với lỗi hoặc hủy vẫn ghi trạng thái và checkpoint cuối đã commit.
+
+## Các mốc có thể bàn giao
+
+| Mốc | Việc phải đạt | Kết luận được phép |
+|---|---|---|
+| A · Vittrade | XL00–XL04, gồm reader trên đĩa, phục hồi và đối chiếu đủ mã Dart qua CLI/MCP/Explorer | Tra cứu toàn văn Vittrade ở commit đã kiểm trên Windows |
+| B · Dùng hằng ngày | XL05–XL07 | Cập nhật tăng dần đúng bằng rebuild ở tải đã đo. Có quyết định một kho hay tách kho |
+| C · Quy mô và vận hành | XL08 và XL10 | Nghiệm thu văn bản 100 GB hoặc báo mốc thấp hơn với nguyên nhân. Nêu chính xác nền tảng, loại dữ liệu và số tệp |
+| D · Ngữ nghĩa Dart | XL09 và phần bàn giao ngữ nghĩa trong XL10 | Phân giải ký hiệu trong scope đã đối chiếu. Kết luận ở 100 GB cần thử Dart ở quy mô đó |
+
+Các mốc chỉ nâng kết luận dựa trên lượt đo tương ứng. Dùng scope thử chuyên biệt khi bật opt-in và giữ đường legacy để đối chứng. Khi có writer legacy đi vào scope đang thuộc định dạng mới, từ chối rõ trên đường đó. Chuyển đổi và rollback theo binding/active marker đã xác thực, giữ source và records. Windows là nền tảng bắt buộc cho lượt đầu, Linux/WSL2 là phép nghiệm thu độc lập.
+
+## Baseline đã quan sát
+
+| Phạm vi | Kết quả đã có | Bằng chứng |
+|---|---|---|
+| Vittrade Flutter ở `1814ac67548595121026d86cb02d2d61cdb005af` | 4.182 tệp khớp nguyên byte với Git, tổng 39.433.419 byte. Có 3.624 tệp Dart, 757.889 dòng và 26.193.162 byte Dart. Bản sao thử nghiệm đã đăng ký. | Biên nhận cục bộ theo đường dẫn dưới đây |
+| Windows mặc định | Giới hạn nguồn 1.048.576 byte. Lần chẩn đoán đọc 596.710 byte qua 16 tệp. Tệp kế tiếp 823.933 byte làm vượt giới hạn. Lệnh trả exit 4, trạng thái sau chạy `index_state: missing`. | [Mã capture Windows](../../../internal/compose/native_index_windows.go#L225) |
+| Hỗ trợ ngôn ngữ | Bộ lọc mặc định thiếu `.dart`. Go, TS/JS, Python và PowerShell có lối xử lý riêng theo profile hiện có. | [Bộ lọc văn bản](../../../internal/compose/native_index_syntax.go#L299) · [Phân loại profile trên Windows](../../../internal/compose/native_index_windows.go#L205) |
+| Quy mô và kho | T039 ghi ca 10.000 và 100.000 tệp trên WSL2 có 0 generation. T077 ghi từ chối có giới hạn ở 150.000 tệp. T075 đo chi phí graph và giữ tắt tái sử dụng fact sets vật lý khi chưa chứng minh closure. | [T039](../../../artifacts/bench/t039-20261121/report.md) · [T077](../../../artifacts/acceptance/t077-xl/acceptance.md) · [T075](../../../artifacts/acceptance/t075-factsets/acceptance.md) |
+| Trần ngoài đường capture | CLI hiện từ chối outcome có hơn 100.000 tệp. FTS hiện giới hạn 8 MiB cho một tài liệu. Manifest hiện có ngân sách riêng ở cả phía ghi lẫn đọc. Owner Windows lưu ảnh before-write khi ghi index. Mỗi kết nối đọc index hiện tại lấy một ảnh SQLite qua `windowsIndexReadConnector.Connect`. Đọc nguồn có đường lấy cả file trước khi cắt đoạn. | [CLI progress](../../../internal/cli/index.go#L42) · [FTS staging](../../../internal/store/sqlite/index/search_stage.go#L19) · [Digest manifest](../../../internal/model/capture.go#L104) · [Ảnh ghi Windows](../../../internal/store/sqlite/profile_index_windows.go#L289) · [Ảnh đọc Windows](../../../internal/store/sqlite/profile_index_snapshot_windows.go#L137) · [Đọc cả blob](../../../internal/store/sqlite/index/read_published.go#L153) |
+
+Biên nhận Vittrade trên máy đã chạy nằm tại `%LOCALAPPDATA%/MCE4D-Native-Trials/20261125-vittrade-flutter-full-bf10795f/`. Các tệp cần đối chiếu là `source-verification.json`, `index-attempt.json`, `trace-index-attempt.json` và `native-setup/after-status.stdout`. Nếu chuyển máy, dựng lại bản sao từ commit đã ghim và lưu biên nhận mới trong thư mục output của lượt chạy.
+
+**Kiểm khởi động của bản 1.2** — Đã dựng `mce4d.exe`, `state-profile.exe` và probe với Go 1.27.4 trên Windows/NTFS, commit Maps `165353e94bf260de9a1a5382e38ecaf2851f3651`. Fixture có chạy thật `TestWindowsPackagedProfileRoleVerification` và đạt sau khoảng 60 giây. Binary `mce4d.exe` có SHA-256 `acdc161fefe0e144e27d448750212aeaeece4f5ff9f37c5293aecf8ad3e61a24a`. Log trên máy chạy nằm ở `%LOCALAPPDATA%/Temp/mce4d-plan-smoke-59a93abe/windows-fixture.log`. Đây là kiểm đường native và kho hiện tại bằng dữ liệu nhỏ. XL00 vẫn cần biên nhận baseline Vittrade mới và ngân sách của lượt triển khai.
+
+## Ràng buộc và tiêu chí xuyên suốt
+
+- **Phạm vi** — 100 GB tính bằng byte mã nguồn văn bản hợp lệ chưa nén của một revision, gồm mã sinh tự động đã commit trong phạm vi cho phép. Danh mục vẫn ghi file ngoài phạm vi theo lý do được phép công bố. Lịch sử Git, binary, cache, artifact build và dependency ngoài root có số đo riêng. Dữ liệu làm việc chưa commit đi qua đường kiểm chứng working tree riêng.
+- **Giới hạn tài nguyên** — Bỏ ngưỡng tổng số tệp, dòng hoặc byte dùng để từ chối vĩnh viễn riêng vì repo lớn trên đường mới. Giữ ngân sách cho lô, bộ nhớ, đồng thời, thao tác I/O, dung lượng đĩa và câu trả lời. Khi hết ngân sách phục hồi được, trả mã nguyên nhân, mức đã xử lý và yêu cầu tài nguyên để chạy tiếp. Mốc nghiệm thu chỉ áp dụng với cấu hình và tải đã đo.
+- **Đầy đủ và chính xác** — Đối chiếu toàn bộ danh mục theo bộ chuẩn kiểm thử độc lập với engine, toàn bộ byte nguồn hợp lệ theo hash, và số lượng hoàn tất theo từng loại. Tìm kiếm văn bản và độ phủ ngữ nghĩa là hai chỉ số riêng. Truy vấn thiếu phân vùng hay bị cắt theo ngân sách phải báo phạm vi còn thiếu hoặc cung cấp cursor.
+- **Quyền và nguồn** — Chỉ đọc root đã phê duyệt. Duy trì kiểm tra policy trước khi giữ dữ liệu và trước khi trả kết quả. Repo đích và lịch sử của nó giữ nguyên. Công cụ kiểm thử dùng clone riêng, output riêng, toolchain đã ghim và vật tư phụ thuộc đã duyệt. Binary, encoding ngoài phạm vi, Gitlink hoặc dữ liệu thiếu được ghi rõ. Artifact nghiệm thu chỉ lưu metadata, số đo và hash được phép.
+- **Nhất quán** — Danh mục, source refs, kết quả tìm kiếm, graph và cursor cùng pin revision, worktree, profile, policy và generation phù hợp. Đọc snapshot cũ hiển thị thời điểm và revision của nó. Trước các thao tác cần độ mới của working tree, giữ hợp đồng kiểm chứng S27, kể cả khi Watch đã báo không đổi.
+- **Tương thích** — Đường mới thử bằng opt-in. Giữ hành vi chuẩn của CLI, profile và dữ liệu cũ cho đến khi có kiểm chứng migration, rollback và hồi quy. Bảo toàn catalog, records và source khi xây lại cache dẫn xuất.
+- **Ngân sách ca nặng** — Trước khi sinh fixture hoặc chạy index, đo ổ đích và ghi dung lượng đỉnh dự kiến cho nguồn, SQLite, WAL, scratch, dữ liệu phục hồi và bản cũ giữ lại. Dùng số đo thực ở mốc trước để xác lập ngưỡng. Ghi rõ peak RAM, số writer, deadline theo thao tác, dung lượng còn trống và dung lượng các job khác đã giữ chỗ. Áp dụng quy tắc lưu trữ của repo.
+- **Đơn vị đo** — GB dùng 10⁹ byte, GiB dùng 2³⁰ byte. Riêng 100 GB yêu cầu ít nhất 100.000.000.000 byte mã văn bản thực được xử lý và đối chiếu. Ghi thêm số tệp, package, bao nhiêu byte duy nhất và mức trùng lặp.
+
+## Hợp đồng triển khai đã chốt
+
+### Đường vào và trạng thái
+
+- **Index revision** dùng chính xác `mce4d index --worktree-id <id> --profile-id <id> --revision <full-commit-oid>`. Chỉ chấp nhận full OID của commit theo định dạng Git mà adapter đã hỗ trợ. Bản Windows đầu tiên dùng SHA-1, 40 ký tự hex. Từ chối ref động, OID rút gọn, object sai loại, cờ lặp và tổ hợp `--revision` với `--full` hoặc `watch`. Xác minh đúng root, quyền và binding trước khi mở đối tượng hoặc kiểm tra job. Đường `index --full` và `watch` hiện tại giữ hợp đồng riêng. Cổng CLI kiểm cả dấu hiệu từ chối hợp lệ trước lúc tạo staging. [CLI hiện tại](../../../internal/cli/index.go)
+- **Điểm nối code đề xuất** — `internal/cli/index_revision.go` sở hữu parse và report. `cmd/mce4d/native_windows.go` nối runner Windows trong phạm vi owner đã xác thực. Chữ ký nội bộ `RunRevisionIndex func(context.Context, RevisionIndexRequest, func(RevisionIndexProgress) error) error` nhận `ConfigPath, WorktreeID, ProfileID, CommitOID string`. Tiến độ mang `JobID, Revision, Phase, GenerationID string`, cờ `InventoryComplete bool` và bộ đếm `EnumeratedFiles, IndexedFiles, IndexedBytes int64`. `GenerationID` có giá trị khi đã publish. Đường này có phép thử với bộ đếm 100.001 để bắt trần cố định còn sót trong reporter.
+- **Định danh job** — Nội dung có thể dùng lại cùng installation, worktree, profile, revision, policy digest/epoch, cấu hình tra cứu và phiên bản định dạng. Ngân sách chạy hiện tại như dung lượng đĩa có thể tăng khi tiếp tục và phải kiểm lại. Thay đổi làm đổi kết quả index thì tạo định danh mới. Chạy lại cùng lệnh chỉ trả thành công khi đã công bố generation khớp hoặc tiếp tục tới lúc công bố. Việc tạo mới hoặc mở lại job diễn ra dưới cùng một khóa điều phối worktree.
+- **Mã thoát theo quy ước CLI** — `0` đã công bố hoặc tái sử dụng kết quả đã xác minh. `2` yêu cầu sai. `3` quyền, dữ liệu đầu vào bắt buộc chưa có hoặc kho cần phục hồi. `4` bận, thiếu tài nguyên hoặc dừng có thể tiếp tục. `5` lỗi khác. Dùng mã lỗi hiện có khi đúng nghĩa. Thông tin chi tiết cần phân biệt hết đĩa, bận, hủy và cần phục hồi. Sau một lỗi trong lúc publish, đọc trạng thái được xác thực trước khi quyết định retry. [Quy ước index](../../../internal/cli/index.go)
+- **Giao tiếp đọc** — Giữ schema v1 của `query status`, `query locate`, MCP và Explorer. `index_state`, `scope`, `readiness`, `coverage` tiếp tục mang nghĩa hiện có. Tiến độ chi tiết của job ở stderr của `index --revision` và biên nhận quản trị được bảo vệ. Schema v1 đặt `additionalProperties: false`, nên XL04 kiểm cả payload của client cũ. Reader mở snapshot theo binding được ủy quyền và kiểm policy khi trả nội dung. Tính năng cần facts ngữ nghĩa báo gap khi chỉ có văn bản. [Registry](../../../contracts/operations.v1.json) · [Schema](../../../contracts/mce4d.v1.schema.json) · [Explorer wire](../../../contracts/explorer-wire.v1.json)
+
+### Dữ liệu và quyền sở hữu
+
+| Hợp đồng | Dữ liệu, quy tắc và bước sở hữu |
+|---|---|
+| Kiểm kê | XL01 ghi từng đường dẫn chuẩn, object ID, mode, kích thước và trạng thái vào danh mục trên đĩa. Phân biệt inventory chưa tới cuối cây và đã duyệt hết. Dùng tên Git byte-exact trong phạm vi hệ điều hành biểu diễn được. Tên đụng nhau khi so trên Windows được phát hiện và báo rõ. Cursor kiểm kê chỉ hợp lệ cho revision và policy đã ghim. |
+| Nội dung | XL01 và XL02 giữ byte gốc đã qua kiểm tra trong kho dẫn xuất được bảo vệ. Sổ lô ghi byte/hash và điểm tiếp tục trong một giao dịch với các hàng của lô đó. Dùng hash và byte range phục vụ tra lại. Ưu tiên cùng một cơ sở dữ liệu staging cho pilot để tránh giao dịch chéo file khi ghi lô. |
+| Manifest và con trỏ | XL03 tính digest từ các mục có thứ tự, volume nguồn được xác nhận và danh sách phần đã niêm phong. Tổng hợp có kích thước hữu hạn và trỏ tới danh mục phân trang. Dùng phiên bản định dạng mới nếu đổi cách tính digest. Con trỏ công bố trỏ tới dữ liệu đã ghi và đóng an toàn, kèm danh tính generation, revision, format và phạm vi quyền. Sau khi chọn đúng generation, reader tra theo khóa/index và kiểm dữ liệu thuộc phạm vi truy vấn. Đo để phát hiện việc tải lại toàn danh mục trong mỗi lượt tra. Tính đúng phải dựa trên thứ tự, membership, hash và trạng thái từng phần. |
+| Phục hồi | XL02 giữ lô đã commit sau gián đoạn. XL03 dùng record của owner và con trỏ active để phân biệt đang xây, đã sẵn sàng công bố và đã công bố. Khi authority chưa thống nhất, dùng đường báo cáo/khôi phục đã duyệt. Không suy diễn kết quả từ sự tồn tại của file SQLite. |
+| Tìm kiếm và cursor | XL04 pin generation, điều kiện truy vấn và quyền. Dùng thứ tự ổn định theo đường dẫn byte-exact, offset và khóa duy nhất. Cursor cũ đọc đúng generation còn được giữ và đủ quyền hoặc trả lỗi hết hạn. Kết quả tìm thiếu phạm vi vì deadline, ngân sách hay phân vùng lỗi phải có trạng thái rõ và điểm tiếp tục nếu an toàn. |
+| Tái sử dụng và quan hệ | XL05 giữ nội dung và hàng tìm kiếm bất biến theo hash và phiên bản bộ tách từ. Membership gắn đường dẫn, khóa nội dung và generation. Hàng không đổi được tham chiếu lại trong cùng worktree và phạm vi quyền, còn truy vấn luôn lọc theo membership đang đọc. XL09 tái sử dụng facts ngữ nghĩa qua dependency closure và fingerprint đã kiểm. |
+
+- **Kho Windows** — XL02 dùng một kho staging dẫn xuất cho pilot, có owner/ACL và lease, ghi lô bằng giao dịch ngắn. Kho dẫn xuất có thể giữ dữ liệu bất biến của nhiều generation. Mỗi transaction truy vấn dùng membership đã pin để đọc đúng thế hệ. XL03 niêm phong kết quả và dùng cửa công bố của owner để đổi con trỏ. Tránh đưa từng lô vào đường sao ảnh toàn bộ DB cũ hoặc cho reader mở file đang xây. Thiết kế phải chứng minh quyền, độ bền, tính xác thực và khả năng phục hồi tương đương hợp đồng hiện tại. Khi bản cũ không hiểu format mới, rollback bằng binding/trạng thái đã được hỗ trợ. [Owner Windows](../../../internal/store/sqlite/profile_index_windows.go) · [Khôi phục ảnh kho](../../../internal/store/sqlite/profile_index_snapshot_windows.go)
+- **Đường đọc Windows cho định dạng mới** — XL03 phải có một lượt thử đọc theo trang trên đĩa qua owner đã xác thực trước khi nối UI. Chọn file nguồn, danh mục và FTS theo manifest đã công bố. Dùng handle đã xác minh identity dưới lease để ngăn nhầm đường dẫn khi file bị thay thế. Có thể xác minh một phần đã niêm phong một lần cho một phiên đọc được bảo vệ, với quy tắc hết hiệu lực khi file, head, incarnation hoặc quyền đổi. Đường đọc mới giữ chi phí RAM theo trang/chunk và không dùng `windowsIndexReadConnector` để nạp nguyên ảnh của kho lớn. Khi chỉ cần trích đoạn, đọc các chunk liên quan đã kiểm hash và đối chiếu `SourceRef` của file. Cận trên của phần byte đọc và bộ nhớ phải xuất hiện trong biên nhận. [Reader hiện tại](../../../internal/store/sqlite/profile_index_snapshot_windows.go#L137) · [Đường source range Explorer](../../../internal/compose/explorer.go#L192)
+- **Tệp lớn và bảo mật nội dung** — Tách ngân sách scanner, tệp nguồn, lô ghi, tài liệu FTS, manifest và câu trả lời. Đọc theo hình thức được kiểm chứng tương đương chính sách trước khi lưu bytes. Với blob lớn, có thể kiểm policy/hash ở lượt đầu rồi đọc lại đúng blob bất biến để lưu theo đoạn. Thử mẫu nhận diện bí mật cắt qua biên đọc, UTF-8 cắt giữa ký tự, CRLF, NUL và một dòng rất dài. Nếu scanner chưa có đường kiểm tương đương, ghi nguyên nhân và giữ mục đó chưa xử lý. Oracle đầy đủ của XL04 hoặc XL08 thất bại khi một tệp hợp lệ trong tập nghiệm thu gặp giới hạn này. [Scanner hiện có](../../../internal/policy/source.go)
+- **Nguồn Git thiếu hoặc lệch** — Gitlink thuộc scope phụ chỉ khi được đăng ký riêng. Blob bị thiếu vì clone chưa đầy đủ, con trỏ LFS chưa có nội dung hay object hỏng phải có lý do được phép công bố. Kết quả chỉ được xác nhận đủ nội dung khi oracle yêu cầu đã có bytes thật. Đường indexing chỉ dùng thao tác đọc, toolchain và vật tư đã duyệt, giữ nguyên Git config của repo và tránh chạy bộ lọc, hook hoặc script của repo đích.
+
+### Sổ quyết định khi gặp lỗi
+
+| Tình huống | Kết quả cần thấy và hành động tiếp |
+|---|---|
+| Blob chưa tải, object hỏng hoặc Gitlink chưa thuộc scope | Ghi mã nguyên nhân. Thiếu đầu vào trong tập đủ điều kiện thì dừng công bố và giữ checkpoint còn hợp lệ. Tiếp tục sau khi đầu vào được cung cấp và kiểm đúng hash. |
+| Thiếu đĩa, hết thời gian thao tác hoặc người dùng hủy | Giữ giao dịch đã commit, đóng worker, báo phần còn lại nếu biết. Lặp cùng lệnh sau khi khôi phục tài nguyên. |
+| Lỗi sau khi bắt đầu đổi con trỏ active, kết quả commit chưa rõ | Dùng owner đọc lại head và receipt. Đối chiếu candidate với active xác thực. Tiếp tục từ trạng thái quan sát được. |
+| Phiên bản schema, nguồn, ACL, policy hoặc incarnation đã đổi | Scope cũ mất hiệu lực ở ranh tương ứng. Tạo job mới hoặc trở về bản liên kết đã được hỗ trợ. Reader giữ quyền kiểm trước khi trả đoạn mã. |
+| File phân vùng mất, reader thấy dữ liệu sai hash hoặc phạm vi bị cắt | Báo lỗi/độ phủ theo scope đã công bố. Lượt nghiệm thu cần đọc đủ theo oracle. Dùng recovery hoặc rebuild dữ liệu dẫn xuất để khôi phục. |
+| Mốc tải cao hơn vượt tài nguyên khi đã đo đúng | Giữ mốc thấp hơn đã đạt, lưu số đo và lý do. Chọn tối ưu đúng pha hoặc tăng hạ tầng như quyết định riêng trước khi chạy lại. |
+
+## Các ca cần soi khi review
+
+| Ca | Bước và phép thử sở hữu |
+|---|---|
+| Tên tệp Unicode, khác hoa thường, đường dẫn link hoặc file thay đổi lúc đọc | XL01 · `TestLargeInventoryPreservesGitIdentity` |
+| Từ khóa hoặc cụm từ nằm vắt qua biên đoạn, file CRLF có dòng cuối thiếu newline | XL02 · `TestLargeSearchCrossesChunkBoundary` |
+| Tiến trình dừng ở ranh hồi phục hoặc policy bị thu hồi khi job đang tiếp tục | XL03 · `TestLargePublicationCrashBoundaries` và `TestLargeResumeRechecksPolicy` |
+| Xóa hoặc đổi tên khiến kết quả cũ và liên kết phụ thuộc bị giữ lại | XL05 · `TestLargeIncrementalMatchesRebuild` |
+| Mất một phân vùng hoặc mở cursor cũ đúng lúc chuyển generation | XL07 · `TestLargeQueryPinsPartitionSet` nếu tách vật lý. XL04 kiểm pin generation trên kho ban đầu |
+| Reader tải nguyên ảnh SQLite hoặc cả file nguồn khi chỉ cần một trang | XL03 · `TestLargeReadStaysWithinPageBudget`, chạy với hai kho khác dung lượng và cùng truy vấn |
+
+Tên test dưới đây là **tên đề xuất cho triển khai**, còn các file nguồn và test sẵn có được dẫn trực tiếp. Khi viết test mới, xác nhận test thực sự được chạy và tái hiện lỗi cần bắt trước khi sửa. Ghi kết quả chạy đạt cùng số ca chạy/bỏ qua. Các lệnh test theo tên bên dưới chỉ chạy sau khi test tương ứng được thêm.
+
+## XL00 — Đo baseline và xác lập ngân sách
+
+**Nơi làm việc** — [CLI index](../../../internal/cli/index.go), [cấu hình](../../../internal/model/runtime_config.go), [fixture native](../../../tests/acceptance/README.md), [benchmark](../../../tools/bench/README.md).
+
+- [x] Ghi lại commit, toolchain, OS, filesystem, profile, trần nguồn, trần manifest, trần tệp, trần ảnh SQLite, thời hạn và cấu hình áp dụng của binary đưa vào kiểm.
+- [x] Chạy lại Vittrade trên clone riêng và một fixture nhỏ chạy được. Lưu log gốc, trạng thái published scope, số liệu tài nguyên và bằng chứng repo gốc không bị chỉnh sửa.
+- [x] Ghi các giới hạn theo đúng đường thực thi Windows, gồm cả reporter 100.000 tệp, scanner, tài liệu FTS, manifest khi đọc, deadline và ảnh kho. Xác nhận đường mới chỉ bật bằng cờ trong hợp đồng đã chốt. Dùng scope thử mới để đo rebuild lạnh.
+- [x] Chốt bộ chỉ số và mục tiêu đo trước khi chạy tải lớn. Dùng S18 làm tham chiếu đúng với fixture của S18. Ghi mục tiêu riêng cho 100 GB theo môi trường và công việc người dùng, gồm thời gian nạp lạnh, truy vấn và sửa một tệp.
+- [x] Định nghĩa hồ sơ oracle của fixture gồm danh mục Git, hash độc lập, từ khóa trong nguồn, đường dẫn/vị trí dự kiến, tập thay đổi và kết quả tham chiếu.
+
+**Lệnh bắt đầu trên Windows** — Chạy từ root Maps sau khi chọn output riêng đã kiểm tra dung lượng. `$runDir` là thư mục output đã tạo cho lượt này. Dừng khi một lệnh build/kiểm trả mã lỗi. Build probe để dùng theo hướng dẫn package fixture. Chuẩn bị profile và clone đích riêng theo [hướng dẫn Windows](../../../tools/state_profile/README.md#L150). Fixture native nhận đường dẫn tuyệt đối tới thư mục chứa binary vừa dựng qua `MCE4D_WIN_PACKAGE_FIXTURE`. Với các lệnh test tạo thư mục tạm, kiểm cả volume của `TEMP` và `TMP` theo quy tắc lưu trữ. Dùng PowerShell 7.4 trở lên cho khối dưới. Xác nhận test có dòng RUN cùng kết quả cuối. [Test harness](../../../tests/integration/platform_profile_windows_test.go#L42)
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$runDir = (Get-Item -LiteralPath $runDir -ErrorAction Stop).FullName
+git status --short --branch
+git rev-parse HEAD
+go version
+go build -o (Join-Path $runDir 'mce4d.exe') ./cmd/mce4d
+go build -o (Join-Path $runDir 'state-profile.exe') ./tools/state_profile
+go test -c -o (Join-Path $runDir 'integration.test.exe') ./tests/integration
+$env:MCE4D_WIN_PACKAGE_FIXTURE = $runDir
+go test -count=1 -v -timeout 4m ./tests/integration -run '^TestWindowsPackagedProfileRoleVerification$'
+```
+
+Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` trỏ tới profile thử và `MCE4D_WINDOWS_ROLE_IPC=1`. Dùng binary vừa dựng chạy `index --worktree-id <id> --profile-id <id> --full` để đo đường cũ. Truyền `{}` vào `mce4d --worktree-id <id> --profile-id <id> query status --input-json -` trước và sau. Lưu exit code và output riêng từng lệnh. Lần chạy lỗi có ý nghĩa khi kiểm được nguyên nhân, trạng thái công bố và mẫu đối chứng nhỏ chạy được.
+
+**Qua bước khi** — Tái lập hoặc giải thích được chênh lệch baseline trước khi chốt số đo. Có biên nhận, oracle và mục tiêu nghiệm thu cho môi trường thử. Chạy `go run ./tools/spec_check` nếu cập nhật đặc tả.
+
+**Kết quả XL00-c0e00f28** — `PASS` cho phép đo baseline. Chạy binary Maps `165353e` trên NTFS với Go 1.27.4, SHA-256 `74462359341858a737e89cb73b27fb007d5a52396116d3c7c39e1c5bb76afc2c`. Dùng bản sao Vittrade `1814ac67` tạo từ bản thử trước, không truy cập repo Vittrade gốc. Đối chiếu độc lập 4.182 tệp, 39.433.419 byte, 3.624 tệp Dart và 0 sai khác. `index --full` trả exit 4 sau 1,75 giây, `index_state: missing`, 0 scope đã công bố. Mã gốc trả exit 2 cho `--revision`. Fixture Windows bản đóng gói đạt sau 35,07 giây và có ca nhỏ công bố index. `go test -count=1 ./...` và `go run ./tools/spec_check` đều đạt ở baseline Windows.
+
+**Bằng chứng** — `%LOCALAPPDATA%/MCE4D-Native-Trials/20261125-xl00-c0e00f28/`, gồm `receipt.json`, `metrics.json`, `windows-fixture.log`, `baseline-go-test.log`, `index-attempt.json`, `native-setup/after-status.stdout`, `source-oracle.ndjson` và `query-oracle.json`. Oracle độc lập ghi path, mode, Git OID, số byte và SHA-256 mỗi tệp. Mẫu tra cứu là `flutter_app/lib/main.dart`, dòng 15, dải byte `[607,620)`. Dữ liệu retained của lượt đo khoảng 451 MB theo kích thước file logic. RAM đỉnh cây tiến trình chưa đo ở XL00.
+
+**Mục tiêu đo XL08** — Mốc đề xuất cho Windows native/NTFS gồm nạp lạnh ≤ 8 giờ, p95 tra văn bản warm ≤ 2 giây trên ít nhất 30 truy vấn, công bố sau một sửa nhỏ ≤ 30 giây và RAM đỉnh cây tiến trình ≤ 2 GiB. Mục tiêu tính đúng là 0 sai khác oracle. Các mốc này dùng để ra quyết định sau khi đo, chưa phải cam kết dịch vụ. Kiểm dung lượng trên từng volume trước từng lượt lớn.
+
+## XL01 — Kiểm kê theo revision và kiểm chứng byte nguồn
+
+**Nơi làm việc** — [inventory Windows](../../../internal/inventory/local_inventory_windows.go), [đọc Git index](../../../internal/inventory/tracked_windows.go), [snapshot](../../../internal/snapshot/manifest.go), [compose Windows](../../../internal/compose/native_index_windows.go).
+
+**Đầu ra cho XL02** — Dòng kiểm kê có revision, đường dẫn, Git object ID, kích thước và trạng thái đọc. Mỗi trang có khóa tiếp tục ổn định theo revision và chính sách. Khi mở nội dung, cung cấp SHA-256 và byte gốc kèm identity đã kiểm.
+
+- [x] Thêm `TestLargeInventoryPreservesGitIdentity` kiểm tập đường dẫn khớp `git ls-tree -r -z` của commit đã ghim, phân trang nhiều lô, Unicode, ký tự hợp lệ đặc biệt, khác hoa thường, link/Gitlink và object thiếu. Kiểm tình huống chuyển branch khi đang đọc, chọn object từ đúng revision ban đầu.
+- [x] Bổ sung nguồn kiểm kê theo Git tree và đọc blob theo lô. Giữ thứ tự ổn định và giới hạn bộ nhớ cho cả danh mục. Kiểm policy, root, trạng thái blob và tính toàn vẹn trước khi chuyển nội dung.
+- [x] Nhận diện Dart và văn bản được hỗ trợ tại lớp nhận nguồn chung. Kiểm kê tệp không đọc được hoặc ngoài phạm vi theo lý do. Tạo ca UTF-8, CRLF, file rỗng, binary và nguồn bị policy chặn.
+- [x] Đặt test danh mục trong `internal/inventory/large_revision_test.go`. Chạy `go test -count=1 -v ./internal/inventory -run '^TestLargeInventoryPreservesGitIdentity$'` trước và sau khi nối reader. Sau đó chạy `go test ./internal/inventory ./internal/snapshot ./internal/compose`. Đối chiếu đủ đường dẫn, byte/hash và nguyên nhân loại trong hai cấu hình lô.
+
+**Qua bước khi** — Duyệt hết một fixture vượt kích thước một lô, số đường dẫn thừa/thiếu ngoài các ngoại lệ đã khai báo bằng 0, sai hash bằng 0 và resume trả đúng trang kế tiếp.
+
+**Kết quả XL01** — `PASS` ở lớp đọc dữ liệu. Reader xử lý theo trang và khôi phục từ mục cuối đã kiểm. Bộ đọc blob đối chiếu Git SHA-1 và SHA-256, giữ nguyên byte và kiểm quyền trước/sau. Ca đổi HEAD dùng bản sao tạm chỉ đọc object của bản thử Vittrade. Kiểm kê đủ 4.182 đường dẫn. Trong 3.624 tệp Dart, 3.618 tệp được phép đọc và khớp SHA-256. Chính sách nội dung từ chối 6 tệp và không có nội dung được trả từ các tệp đó.
+
+**Ruling** — Các trường hợp tên chỉ khác hoa thường được lưu identity riêng trong luồng kiểm kê, để bước staging/owner đối chiếu theo định danh hệ điều hành và chặn chỗ không biểu diễn được. XL01 nhận luồng Git từ nguồn đã được xác thực bởi caller. Nối nguồn này vào owner Windows và CLI thuộc lượt tích hợp XL04. Bằng chứng XL01 dùng Git của harness kiểm thử trên bản sao Vittrade, chưa chứng nhận khả năng lập chỉ mục qua CLI.
+
+**Bằng chứng** — `xl01-red.log`, `xl01-green.log`, `xl01-copy-verified.log`, `xl01-go-test.log` và `xl01-receipt.json` trong thư mục XL00-c0e00f28. Các ca định hướng XL01, `go test -count=1 ./...` và `go vet ./internal/inventory` đạt. Ca đủ 3.624/3.624 ở XL04 hiện còn 6 mục bị policy chặn, phải báo riêng khi nghiệm thu.
+
+## XL02 — Lập index văn bản theo lô và tiếp tục sau gián đoạn
+
+**Nơi làm việc** — [stage search](../../../internal/store/sqlite/index/search_stage.go), [đọc search](../../../internal/store/sqlite/index/search_read.go), [SQLite schema](../../../internal/store/sqlite/migrations/index/001.sql), [compose index](../../../internal/compose/native_index_syntax.go).
+
+**Đầu ra cho XL03** — Mỗi lô staging bền vững có khóa gồm job, baseline và thứ tự lô. Biên nhận gồm thông tin nhóm đường dẫn, hash, số byte, trạng thái ghi và điểm tiếp tục. Ghi dữ liệu và cập nhật tiến độ trong cùng giao dịch của kho sở hữu lô.
+
+- [ ] Thêm `TestLargeBatchResumesWithoutDuplicateRows` với 3 lô, ngắt giữa lô 2, mở lại và chạy hai lần. Kiểm đủ danh mục, nội dung và hàng tìm kiếm, không tạo bản trùng.
+- [ ] Thêm `TestLargeSearchCrossesChunkBoundary`. Dùng từ khóa và cụm từ cắt qua biên, ký tự UTF-8 nhiều byte, CRLF, dòng cuối không có newline và tệp vượt trần mỗi tài liệu. Kỳ vọng tìm đúng byte range từ oracle và mở đúng đoạn nguồn gốc.
+- [ ] Nối staging nguồn và FTS theo ngân sách lô. Ghi khóa lô duy nhất và từ chối ghi lại cùng khóa với digest khác. Tái sử dụng dữ liệu theo hash trong phạm vi worktree và policy. Cho phép một tệp hợp lệ đi qua nhiều lô và kiểm chứng dải byte bao phủ đủ. Với cụm từ qua biên, đưa đủ ứng viên vào bước xác minh trên byte nguồn và loại trùng theo đường dẫn/dải byte. Giữ cụm từ/offset đúng với chế độ tìm kiếm được công bố.
+- [ ] Khi thiếu tài nguyên có thể phục hồi, giữ lô đã commit và báo lý do cùng tiến độ. Khi revision, policy, cấu hình hoặc phiên bản schema không còn khớp, yêu cầu job mới hoặc xử lý khôi phục đã định nghĩa.
+- [ ] Đặt hai test trong `internal/store/sqlite/index/large_revision_stage_test.go` và chạy `go test -count=1 -v ./internal/store/sqlite/index -run '^TestLarge(BatchResumesWithoutDuplicateRows|SearchCrossesChunkBoundary)$'`. Chạy thêm `go test ./internal/store/sqlite/index ./internal/compose` và một fixture có **tổng nguồn vượt 1 MiB** với giới hạn lô thấp hơn tổng nguồn. Dùng một tệp hợp lệ vượt trần tài liệu FTS hiện tại để đo đường lưu và mở lại theo đoạn.
+
+**Qua bước khi** — Tất cả lô hoàn tất, toàn bộ byte của fixture được đối chiếu, thử ngắt rồi tiếp tục cho cùng tập hàng và kết quả như một lần chạy liền mạch.
+
+## XL03 — Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất
+
+**Nơi làm việc** — [publish provider](../../../internal/store/sqlite/index/publish_provider.go), [ảnh kho Windows](../../../internal/store/sqlite/profile_index_snapshot_windows.go), [owner ghi Windows](../../../internal/store/sqlite/profile_index_windows.go), [kiểm phục hồi Windows](../../../tests/integration/platform_index_recovery_windows_test.go).
+
+**Đầu ra cho XL04** — Một generation công bố tham chiếu đầy đủ catalog, source và search cùng revision. Job đang staging đọc được tiến độ qua giao tiếp quản trị đã duyệt. Người đọc thường chỉ dùng generation đã công bố.
+
+- [ ] Thêm `TestLargePublicationCrashBoundaries` ở điểm trước commit lô, sau commit lô, trước đổi con trỏ active và sau đổi con trỏ active. Sau khi mở lại, xác nhận người đọc thấy toàn bộ generation cũ hoặc mới, và việc retry cho kết quả nhất quán.
+- [ ] Thêm `TestLargeResumeRechecksPolicy` cho đổi policy, thu hồi quyền, job thứ hai cùng worktree, reader đang mở và job trên worktree khác. Đối chiếu cả dữ liệu đã ghi lẫn dữ liệu trả về.
+- [ ] Thêm `TestLargeReadStaysWithinPageBudget`. Dùng hai kho khác dung lượng và một request đọc page/đoạn nguồn giống nhau. Đếm bytes từ reader thử và kiểm không chạm dữ liệu ngoài trang hoặc chunk đã xác minh. Kiểm file nguồn lớn hơn trần trả lời, file bị thay sau niêm phong, đổi head và thu hồi quyền khi reader đang mở. Đính kèm phép đo RSS/native và số byte ngoài metadata cần đọc vào receipt. XL04 chỉ bắt đầu khi đường đọc theo trang đã chạy thật qua owner.
+- [ ] Dùng cơ chế lease/owner. Xác minh coverage, số mục, danh tính và digest bằng truy vấn theo trang hoặc luồng tuần tự trước publish. Đổi con trỏ duy nhất qua cửa đã xác thực, so active head dự kiến để job cũ không ghi đè job mới. Truy vấn phải đọc được generation trước đó khi hết đĩa hoặc hủy. Có lỗi tại điểm không rõ commit thì đối soát trước khi thử lại.
+- [ ] Kiểm migration, kho cũ, backup/restore và GC. GC giữ mọi blob hoặc phân vùng còn được generation đã giữ lại tham chiếu. Kiểm crash bằng profile riêng với dữ liệu bỏ được, dùng quota hiệu lực để mô phỏng thiếu chỗ.
+- [ ] Đặt các ca owner trong `tests/integration/platform_large_revision_windows_test.go`. Chạy trên Windows với material của XL00, dùng `go test -count=1 -v ./tests/integration -run '^TestLarge(PublicationCrashBoundaries|ResumeRechecksPolicy|ReadStaysWithinPageBudget)$'` và kiểm test không skip. Chạy thêm `go test ./internal/store/sqlite/... ./tests/integration`. Ghi biên nhận Linux/WSL2 riêng khi có.
+
+**Qua bước khi** — Hoàn tất ma trận crash và retry, hết đĩa, concurrent reader/writer, thu hồi quyền và rollback. Chuỗi kiểm chứng bảo toàn source, catalog và records. Generation đang xây không lộ qua truy vấn thường. Phải có đường đọc theo page/range qua owner Windows với phép đo cận trên.
+
+## XL04 — Tra cứu đúng revision qua giao tiếp thật và nghiệm thu Vittrade
+
+**Nơi làm việc** — [CLI query](../../../internal/cli/query.go), [đọc nguồn đã publish](../../../internal/store/sqlite/index/read_published.go), [Explorer](../../../internal/compose/explorer.go), [fixture giao tiếp](../../../tests/acceptance/README.md).
+
+- [ ] Nối opt-in `index --revision` qua CLI bình thường. Thêm `TestIndexRevisionCommand` trong `internal/cli/index_revision_test.go` kiểm cờ hợp lệ/sai, mã thoát, job lặp lại, bộ đếm hơn 100.000 và các lệnh cũ. Chạy `go test -count=1 -v ./internal/cli -run '^TestIndexRevisionCommand$'`. Kiểm report số mục còn lại là chưa biết khi inventory chưa hoàn tất. Số tệp đã xử lý và độ phủ văn bản/ngữ nghĩa theo hợp đồng trên.
+- [ ] Thêm `TestLargeQueryUsesPublishedRevision` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm CLI/MCP/Explorer mở cùng source range, hash và revision. Kiểm cursor qua nhiều trang với nhiều kết quả cùng tên/cùng đường dẫn, cursor cũ sau đổi generation, cursor hết hạn, policy đổi và câu hỏi vượt ngân sách trả về. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryUsesPublishedRevision$'` trên Windows với fixture đóng gói của XL00.
+- [ ] Chạy Vittrade ở commit đã ghim. Dùng bộ chuẩn độc lập đối chiếu 4.182 đường dẫn, 3.624 tệp Dart và 26.193.162 byte Dart. Ghi lý do nếu policy chặn tệp nào. Mục tiêu 100% của bài thử yêu cầu toàn bộ Dart trong commit được phép, đã đọc và kiểm hash.
+- [ ] Dùng probe CLI với body `{"mode":"text","query":"maps_xl_marker","limit":20}` qua `query locate --input-json -` và truy vấn MCP tương đương. Đặt marker biết trước trong fixture dùng một file nhiều trang và trong ít nhất hai file khác nhau. Đối chiếu số trang, đường dẫn, revision, hash, offset và thứ tự. Sau đó xác minh trên mã thường, mã Dart sinh tự động đã commit, nguồn sâu trong cây thư mục, nguồn cuối tệp, tên Unicode và cả tệp đã loại. [Locate request v1](../../../internal/model/requests.go#L20) Đọc trực tiếp từ CLI/MCP qua `status` và `locate` rồi mở kết quả trong Explorer dùng index thật. Các màn hình graph báo đúng khi scope chỉ có văn bản. Nếu thiếu môi trường Explorer, ghi bước chưa đủ bằng chứng cùng đầu vào cần bổ sung.
+- [ ] Chạy `go test ./internal/cli ./internal/mcp ./internal/compose`, rồi lưu log ca đóng gói và bảng kết quả Git đối chiếu.
+
+**Qua bước khi** — Vittrade có generation publish được và truy vấn thực thành công. Báo số tệp/byte/hash và từng lý do thiếu. Chỉ đạt mục tiêu đủ mã Dart khi 3.624/3.624 tệp đúng hash, 0 tệp Dart hợp lệ bị bỏ qua, truy vấn đúng nguồn.
+
+## XL05 — Cập nhật tăng dần và giữ độ mới của dữ liệu
+
+**Nơi làm việc** — [invalidation](../../../internal/indexer/invalidation.go), [partition plan](../../../internal/indexer/partition.go), [Watch Windows](../../../internal/compose/native_index_windows.go), [S27](../../../Maps-Context-Engine-4D_SPEC.md#L4037).
+
+- [ ] Thêm `TestLargeIncrementalMatchesRebuild`. Mỗi trạng thái thêm/sửa/xóa/đổi tên, đổi revision, thay profile hoặc policy đều so với kết quả cold rebuild trên state độc lập. Kiểm bỏ sót sự kiện Watch bằng fixture.
+- [ ] Dùng diff Git theo hai commit đã ghim và hash nguồn để giữ lại dữ liệu không đổi. Xử lý đổi tên như bỏ đường dẫn cũ và thêm đường dẫn mới, cho tái sử dụng byte vừa xác minh. So lại danh mục đích từ oracle độc lập, gồm file bị xóa và thay chính sách. Thay cấu hình ảnh hưởng kết quả hoặc thay policy phải làm mất hiệu lực hàng tái sử dụng chịu ảnh hưởng. Nếu không chứng minh được revision cha hoặc đầu vào liên quan, quay về dựng từ revision đích đầy đủ bằng đường XL02.
+- [ ] Với dữ liệu working tree, kiểm giao diện đọc nguồn theo snapshot và giao diện kiểm độ mới trước edit riêng. Kiểm watcher bị mất sự kiện, branch đổi, object thiếu. Báo đúng trạng thái khi chưa xác minh live.
+- [ ] Đo số tệp và byte được đọc lại, thời gian, RAM, dung lượng đỉnh, số công việc được tái sử dụng. No-op trong cùng binding giữ generation và không tạo hay ghi lại nội dung/FTS. Ca sửa một tệp kiểm lượng ghi nội dung và FTS chỉ thuộc phần thay đổi hoặc bắt buộc xác minh lại, có counter tách metadata Git, payload và overhead. Kết quả được đối chiếu toàn bộ với rebuild sạch.
+- [ ] Đặt `TestLargeIncrementalMatchesRebuild` trong `internal/compose/native_revision_index_windows_test.go`. Chạy `go test -count=1 -v ./internal/compose -run '^TestLargeIncrementalMatchesRebuild$'` trên Windows. Chạy tiếp `go test ./internal/indexer ./internal/compose ./internal/store/sqlite/index`. Lưu cả đối chiếu cold rebuild và log qua binary native.
+
+**Qua bước khi** — Danh mục, hash, truy vấn và các trạng thái đúng bằng cold rebuild. Có bằng chứng ca no-op và sửa một tệp tránh ghi lại toàn bộ repo trong phạm vi thử. Cập nhật khi thay đổi rộng báo rõ công việc phải làm lại.
+
+## XL06 — Đo 1 GB, trên một triệu dòng và 10 GB
+
+**Nơi làm việc** — [harness fixture](../../../tools/bench/scale_fixture.py), [đo quy mô](../../../tools/bench/README.md), [quy tắc ổ đĩa](../../AI_RULES_STORAGE_SUPPLEMENT.md).
+
+- [ ] Mở rộng harness với fixture có seed tái lập, phân bố kích thước tệp và nội dung đa dạng, có oracle danh mục, hash và từ khóa. Dùng một tải **trên 1.000.000 dòng vật lý**, một tải **ít nhất 1.000.000.000 byte** và một tải **ít nhất 10.000.000.000 byte**. Dữ liệu phải được Git commit thực và có nội dung văn bản đa dạng. Ghi kích cỡ đã giải nén, byte vật lý và byte nguồn duy nhất để giải thích ảnh hưởng của dedup và nén.
+- [ ] Chạy pilot 1 GB rồi tính budget trên mỗi ổ trước mốc 10 GB. Tách đĩa đang dùng khỏi phần phát sinh đỉnh. Với từng volume, lượng cần có thêm gồm nguồn mới, index đang xây, WAL/scratch, bản phục hồi phát sinh và log, cộng phần job khác đã giữ và dung lượng dự phòng. Preflight đọc được dung lượng và đủ các phần này mới chạy tải nặng. Ghi rõ cold trên store mới, trạng thái cache hệ điều hành, warm, no-op, sửa một tệp, concurrent query, branch switch và pause/resume.
+- [ ] Đo theo từng pha inventory, hash, ghi nguồn/FTS, publish/checkpoint, truy vấn. Lấy ít nhất 30 lượt truy vấn warm đại diện trên mỗi cấu hình đo p95. Ghi p50/p95, số thành công trên tổng lần gọi và các lỗi/timeout/hủy. Báo latency theo nhóm trạng thái và giữ phép đo cold riêng. Ghi peak RSS cả cây tiến trình, I/O đọc/ghi, WAL/ảnh phục hồi đỉnh và dung lượng trên từng volume. Ghim chính sách cache, mức đồng thời và khoảng lấy mẫu tài nguyên trong receipt.
+- [ ] So kết quả với mục tiêu XL00. Chỉ ra nút thắt có bằng chứng và ước tính ngân sách cho 30 GB và 100 GB dựa trên số đo, tách phần tăng theo byte và theo số tệp.
+
+**Qua bước khi** — Đạt kiểm đủ nội dung ở các mốc, hoặc ghi nguyên nhân và đặt `BLOCKED` khi chưa thể vượt. Có đủ chứng cứ để quyết định một kho hay tách vật lý.
+
+## XL07 — Quyết định phân vùng vật lý dựa trên số đo
+
+**Nơi làm việc** — [S27 về partition](../../../Maps-Context-Engine-4D_SPEC.md#L4061), [snapshot kho Windows](../../../internal/store/sqlite/profile_index_snapshot_windows.go), [kế hoạch partition](../../../internal/indexer/partition.go).
+
+- [ ] Ghi lựa chọn và bằng chứng. Giữ một kho vật lý nếu XL06 cho thấy đáp ứng được ngân sách dự báo, khả năng phục hồi và mục tiêu truy vấn. Tách kho nếu sao ảnh/WAL, tranh chấp ghi, đĩa đỉnh hay thời gian phục hồi là nút thắt đã đo được. Dùng module hoặc nhóm module làm đơn vị ổn định, cho chia phần lớn hơn theo quy tắc tái lập.
+- [ ] Nếu tách, dùng catalog hiện có để công bố danh sách phân vùng đã xác thực theo một revision, kèm version và digest. Xác định nơi sở hữu manifest, source blob, liên kết xuyên phân vùng và GC. Ghi chi phí migration và cách quay lại kho cũ.
+- [ ] Nếu tách, thêm `TestLargeQueryPinsPartitionSet` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm thiếu/hỏng một phân vùng, query xuyên phân vùng, thứ tự và cursor, chuyển active khi đang đọc, GC và dừng ngay trước/sau commit catalog. Kết quả đầy đủ phải đi qua mọi phân vùng thuộc phạm vi, hoặc báo phần còn thiếu. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryPinsPartitionSet$'` với fixture native của XL00.
+- [ ] Chạy lại cùng fixture XL06 trên cách đã chọn. So correctness trước, rồi đo truy vấn rộng, update, đĩa đỉnh và thời gian phục hồi. Với nhiều phân vùng, không trộn điểm xếp hạng cục bộ thành điểm toàn cục. Dùng thứ tự và cursor chung đã định nghĩa ở XL04. Ghi phép thử chỉ áp dụng khi tách kho là `NOT_RUN` cùng lý do nếu giữ một kho.
+
+**Qua bước khi** — Có quyết định được chứng minh bằng số đo. Đường chọn qua oracle, khôi phục và kiểm hồi quy. Máy chuyên dụng hoặc dịch vụ từ xa chỉ trở thành một quyết định riêng khi tải thực vượt khả năng cấu hình máy cục bộ.
+
+## XL08 — Đo 30 GB và nghiệm thu văn bản ở 100 GB
+
+**Nơi làm việc** — Tiếp tục harness XL06 và đường native đã chọn ở XL07.
+
+- [ ] Chạy mốc **ít nhất 30.000.000.000 byte**. Diễn tập ngắt, phục hồi, thiếu đĩa ở workspace thử và truy vấn lúc nạp. Dùng peak thực để chốt budget cho lượt 100 GB.
+- [ ] Chạy một tải thiên về byte với **ít nhất 100.000.000.000 byte nguồn văn bản hợp lệ đã được lập index**. Chạy riêng tải nhiều tệp nhỏ với **hơn 100.000 đường dẫn đủ điều kiện** và công bố số tệp, byte, độ sâu, package thực tế của ca này. Ghi rõ đây là hai phép đo riêng. Trải từ khóa và phạm vi package đã biết xuyên các phần dữ liệu.
+- [ ] Đối chiếu đầy đủ membership, tổng nguồn, hash từng tệp, trạng thái published và truy vấn source theo revision. Báo riêng tệp không đủ điều kiện theo lý do. Kiểm namespace, package và biên lô bằng oracle.
+- [ ] Chạy lại ca sửa một tệp, đổi package ảnh hưởng rộng, no-op, chuyển branch, concurrent query và hủy/tiếp tục. Lưu số đo theo từng phase, p95 có số mẫu và số lỗi, peak RSS/đĩa, WAL/ảnh phục hồi và độ mới.
+- [ ] Ghi rõ nền tảng, filesystem, cấu hình, số tệp/package, throughput, mức trùng nội dung và phạm vi kết quả. Kiểm Windows native riêng. Mỗi kết luận về Linux/WSL2 cần biên nhận ở Linux/WSL2. Lặp tối thiểu thêm một ca resume tại mốc thấp hơn để kiểm hành vi độc lập với một lần chạy lớn thành công.
+
+**Qua bước khi** — Đạt tất cả các điều kiện trong bảng dưới. Được ghi `PASS` cho workload synthetic 100 GB nếu input thực sự đạt 100 GB và đủ oracle. Khả năng trên repo người dùng 100 GB cần một ca tương ứng. Nếu chỉ hoàn thành mốc thấp hơn, ghi mốc đã kiểm và lý do dừng.
+
+| Điều kiện của XL08 | Yêu cầu chứng minh |
+|---|---|
+| Dữ liệu | Tối thiểu 100.000.000.000 byte văn bản được publish ở cùng revision. Tập đủ điều kiện được xác định trước bằng oracle độc lập. Số mục thiếu, trùng, thừa, lỗi chưa giải quyết hay sai hash đều bằng 0 trong tập đó. Tổng byte và tệp đã công bố khớp tổng byte và tệp oracle trong phạm vi. Báo ngoại lệ ngoài tập với lý do. |
+| Truy vấn | Kết quả CLI/MCP/Explorer giữ đúng generation, đường dẫn và byte range. Có từ khóa kiểm ở đầu, giữa và cuối scope. Ca nhiều tệp publish thành công và reporter ghi đúng số tệp vượt 100.000. |
+| Hoạt động thường ngày | Có số đo copy/đọc/ghi khi no-op và sửa một tệp, truy vấn đồng thời, thay đổi phạm vi rộng, đổi revision và dừng/tiếp tục. Đối chiếu kết quả cập nhật với oracle. So số đo với mục tiêu XL00 và ghi chênh lệch. |
+| Dự báo tài nguyên | Có số đo peak toàn cây tiến trình, WAL/scratch, dung lượng đỉnh và thời gian theo pha. Mô phỏng thiếu đĩa bằng quota trên state thử và có bản ghi job tiếp tục khi bổ sung dung lượng. |
+| Quyết định công bố | So mục tiêu đo đã ghi tại XL00 với số thực trước khi ghi trạng thái. Nếu đúng nội dung nhưng độ trễ/tài nguyên chưa đạt, ghi riêng số đúng và nguyên nhân điều kiện vận hành chưa đạt. |
+
+## XL09 — Nghiệm thu ngữ nghĩa Dart theo phạm vi đã phân tích
+
+**Nơi làm việc** — [provider protocol](../../../internal/model/provider_stream.go), [mẫu provider TS/JS](../../../packages/ts-provider/provider.go), [plan phụ thuộc](../../../internal/indexer/partition.go).
+
+- [ ] Chốt Dart SDK/analyzer và package config đã ghim. Cố định byte đầu vào theo revision. Báo rõ thiếu dependency, generated input hoặc cấu hình làm giảm độ phủ.
+- [ ] Thêm oracle fixture Dart cho định nghĩa, tham chiếu, import, export, part, conditional import, trùng tên, alias và quan hệ qua package. Kiểm kết quả dùng đúng phạm vi cùng phiên bản SDK và không lẫn source revisions.
+- [ ] Nối provider theo luồng hiện có, xử lý từng package hoặc nhóm phụ thuộc cần phân tích cùng nhau. Tái sử dụng facts theo source, dependency, SDK/provider/schema/policy đã được kiểm. Nếu closure chưa rõ, phân tích lại phần có liên quan hoặc ghi gap cụ thể.
+- [ ] Kiểm thay đổi chữ ký ở package dùng chung, xóa định nghĩa, dependency đổi, cycles và invalidation nơi dùng. So toàn bộ facts trong phạm vi nghiệm thu với clean rebuild. Chạy fixture và Vittrade. Ghi độ phủ ngữ nghĩa độc lập với kết quả văn bản.
+- [ ] Chạy `go test ./internal/model ./internal/indexer ./internal/compose ./internal/store/sqlite/index`. Sau khi tạo package test Dart, ghi lệnh thật và biên nhận native của provider vào bảng.
+
+**Qua bước khi** — Đạt oracle phân giải ký hiệu và cập nhật đối chiếu cold rebuild trên phạm vi Dart đã công bố. Tuyên bố hỗ trợ ngữ nghĩa ở 100 GB cần một lượt đo ngữ nghĩa ở quy mô đó riêng.
+
+## XL10 — Bàn giao, vận hành và khả năng quay lại
+
+**Nơi làm việc** — [tài liệu state profile](../../../tools/state_profile/README.md), [vận hành kho](../../STORE_MAINTENANCE.md), [đặc tả](../../../Maps-Context-Engine-4D_SPEC.md).
+
+- [ ] Ghi hướng dẫn nhận repo lớn, xem tiến độ, chạy tiếp, bổ sung dung lượng, chọn revision, đọc kết quả và kiểm tính đầy đủ. Có ví dụ lệnh đã chạy thật trên từng nền tảng công bố.
+- [ ] Thử nâng cấp từ profile cũ bằng bản sao, rollback khi job đang chạy hoặc đã publish, khôi phục backup và rebuild cache. Ghi giới hạn tương thích và cách nhận biết khi nào cần khôi phục.
+- [ ] Đối chiếu công bố với bảng biên nhận. Ghi riêng Windows/Linux, snapshot/working tree, văn bản/ngữ nghĩa và tải synthetic/repo thật. Chạy kiểm tra Go và đặc tả theo repo, gồm `go test ./...`, `go vet ./...` và `go run ./tools/spec_check`, sau khi chuẩn bị đúng fixture và toolchain. Ghi mọi skip có lý do.
+- [ ] Chốt giới hạn thực tế cho cấu hình đo. Ghi đĩa đỉnh, thời gian nạp đầu, thời gian cập nhật thường ngày, độ trễ tìm kiếm và trường hợp cần thêm tài nguyên. Cập nhật các số liệu trong đặc tả sau khi có bằng chứng.
+
+**Qua bước khi** — Người khác có thể tái lập kết quả từ receipt và hướng dẫn. Kết quả phát hành chỉ bao gồm những khả năng và quy mô có bằng chứng.
+
+## Ma trận chống bỏ sót
+
+| Yêu cầu | Bước kiểm | Bằng chứng cần có |
+|---|---|---|
+| Bỏ trần tổng repo, giữ tài nguyên theo lô | XL01, XL02, XL06, XL08 | Vượt trần cũ qua nhiều lô, số tệp/byte xử lý thực, đo RAM và đĩa |
+| Đầy đủ nguyên byte, kể cả Dart và tệp lớn | XL01, XL02, XL04, XL08 | Toàn bộ danh mục/hash khớp, đoạn qua biên, lý do loại công khai theo quyền |
+| Dừng/chạy tiếp, thu hồi policy, chống trùng | XL02, XL03, XL08 | Các điểm crash, resume, quota, kiểm source và dữ liệu truy vấn |
+| Tính đúng qua CLI/MCP/Explorer | XL03, XL04, XL07, XL08 | Reader trên đĩa có ngân sách, source refs đúng revision/hash, thứ tự, cursor, truy vấn khi cập nhật |
+| Sửa nhỏ chỉ xử lý phần liên quan | XL05, XL06, XL08 | So rebuild, byte/tệp đọc lại và lượng dữ liệu ghi |
+| Phân tích Dart đúng phạm vi | XL09 | Oracle package và liên package, clean rebuild, coverage/gaps |
+| Tương thích, bảo toàn repo gốc, khôi phục và vận hành | XL03, XL04, XL10 | Source/catalog/records, migration, rollback, release notes và tái lập |
+
+## Nhật ký tiến độ
+
+| Ngày | Mã | Trạng thái | Kết quả và bằng chứng | Bước tiếp theo |
+|---|---|---|---|---|
+| 25/11/2026 | XL00 | TODO | Đã lập tracker. Biên nhận lịch sử ở mục Baseline. | Đo lại baseline trên môi trường cô lập. |
+| 25/11/2026 | Kế hoạch 1.1 | Đã rà soát | Bổ sung ranh giới CLI, kho, nguồn Git, chính sách trước lưu, giao tiếp đọc, tiêu chí 100 GB và lệnh bắt đầu. | Chạy XL00 theo thứ tự trong file. |
+| 25/11/2026 | Kế hoạch 1.2 | Đã rà soát | Chốt mốc bàn giao, cách giữ schema v1, pilot đọc theo trang trên Windows, xử lý sự cố và bộ đếm tăng dần. | Chạy XL00, giữ kết quả của fixture nhỏ riêng với nghiệm thu bản mới. |
+| 25/11/2026 | XL00 | DOING | Mở worktree Maps riêng trên "codex/maps-large-repo". Ghim bản thử Vittrade từ bản sao cũ ở "1814ac67". | Đo baseline Windows và đối chiếu Git. |
+| 25/11/2026 | XL00 | DONE | Tái lập Vittrade trên bản sao. Kết quả và biên nhận ở mục XL00. | XL01. |
+| 25/11/2026 | XL01 | DOING | Bắt đầu kiểm kê và đọc byte theo commit. | Viết test tái hiện thiếu đường đọc revision. |
+| 25/11/2026 | XL01 | DONE | Kiểm kê khớp 4.182 mục. Dart 3.618 đúng hash, 6 bị chính sách nội dung chặn. | XL02. |
+| 25/11/2026 | XL02 | DOING | Bắt đầu kiểm nguồn theo luồng trước khi ghi lô. | Test trước khi nối staging SQLite. |
