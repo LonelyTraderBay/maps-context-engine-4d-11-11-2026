@@ -177,8 +177,11 @@ func startWindowsRevisionGitChild(ctx context.Context, git, root string, sid *wi
 		return nil, err
 	}
 	defer quiet.Close()
+	// The process job limits private committed memory. Bound Git's mapped
+	// pack windows separately so large compressed history cannot dominate RSS.
 	safe := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
-		"-c", "protocol.allow=never", "-c", "core.longpaths=true", "--git-dir=."}
+		"-c", "protocol.allow=never", "-c", "core.longpaths=true",
+		"-c", "core.packedGitWindowSize=32m", "-c", "core.packedGitLimit=128m", "--git-dir=."}
 	environment := []string{"SystemRoot=" + sys, "USERPROFILE=" + profile, "LOCALAPPDATA=" + appData, "PATH=" + filepath.Dir(git) + ";" + filepath.Join(sys, "System32"),
 		"HOME=" + root, "XDG_CONFIG_HOME=" + root, "TMP=" + root, "TEMP=" + root, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_COUNT=0", "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0"}

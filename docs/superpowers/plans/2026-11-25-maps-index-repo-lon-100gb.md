@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **7/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **8/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -23,8 +23,8 @@
 | 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DONE | `xl04-product-receipt.json` |
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DONE | `xl05-incremental-receipt.json` |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DONE | `xl06-pilot-1gb-receipt.json`, `xl06-10gb-receipt.json` |
-| 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DOING | Đo lại RSS và kiểm tra đường truy vấn dùng FTS5 |
-| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | TODO | — |
+| 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DONE | `xl07-layout-receipt.json` |
+| 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | DOING | Chuẩn bị workload 30 GB và phép thử nhiều tệp |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
 | 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
 
@@ -290,12 +290,24 @@ Cập nhật dùng lại 4.092 tệp. Bản sao Git tạm vẫn là 220.621.134 
 
 **Nơi làm việc** — [S27 về partition](../../../Maps-Context-Engine-4D_SPEC.md#L4061), [snapshot kho Windows](../../../internal/store/sqlite/profile_index_snapshot_windows.go), [kế hoạch partition](../../../internal/indexer/partition.go).
 
-- [ ] Ghi lựa chọn và bằng chứng. Giữ một kho vật lý nếu XL06 cho thấy đáp ứng được ngân sách dự báo, khả năng phục hồi và mục tiêu truy vấn. Tách kho nếu sao ảnh/WAL, tranh chấp ghi, đĩa đỉnh hay thời gian phục hồi là nút thắt đã đo được. Dùng module hoặc nhóm module làm đơn vị ổn định, cho chia phần lớn hơn theo quy tắc tái lập.
-- [ ] Nếu tách, dùng catalog hiện có để công bố danh sách phân vùng đã xác thực theo một revision, kèm version và digest. Xác định nơi sở hữu manifest, source blob, liên kết xuyên phân vùng và GC. Ghi chi phí migration và cách quay lại kho cũ.
-- [ ] Nếu tách, thêm `TestLargeQueryPinsPartitionSet` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm thiếu/hỏng một phân vùng, query xuyên phân vùng, thứ tự và cursor, chuyển active khi đang đọc, GC và dừng ngay trước/sau commit catalog. Kết quả đầy đủ phải đi qua mọi phân vùng thuộc phạm vi, hoặc báo phần còn thiếu. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryPinsPartitionSet$'` với fixture native của XL00.
-- [ ] Chạy lại cùng fixture XL06 trên cách đã chọn. So correctness trước, rồi đo truy vấn rộng, update, đĩa đỉnh và thời gian phục hồi. Với nhiều phân vùng, không trộn điểm xếp hạng cục bộ thành điểm toàn cục. Dùng thứ tự và cursor chung đã định nghĩa ở XL04. Ghi phép thử chỉ áp dụng khi tách kho là `NOT_RUN` cùng lý do nếu giữ một kho.
+- [x] Ghi lựa chọn và bằng chứng. Giữ một kho vật lý nếu XL06 cho thấy đáp ứng được ngân sách dự báo, khả năng phục hồi và mục tiêu truy vấn. Tách kho nếu sao ảnh/WAL, tranh chấp ghi, đĩa đỉnh hay thời gian phục hồi là nút thắt đã đo được. Dùng module hoặc nhóm module làm đơn vị ổn định, cho chia phần lớn hơn theo quy tắc tái lập.
+- [x] Nếu tách, dùng catalog hiện có để công bố danh sách phân vùng đã xác thực theo một revision, kèm version và digest. Xác định nơi sở hữu manifest, source blob, liên kết xuyên phân vùng và GC. Ghi chi phí migration và cách quay lại kho cũ.
+- [x] Nếu tách, thêm `TestLargeQueryPinsPartitionSet` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm thiếu/hỏng một phân vùng, query xuyên phân vùng, thứ tự và cursor, chuyển active khi đang đọc, GC và dừng ngay trước/sau commit catalog. Kết quả đầy đủ phải đi qua mọi phân vùng thuộc phạm vi, hoặc báo phần còn thiếu. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryPinsPartitionSet$'` với fixture native của XL00.
+- [x] Chạy lại cùng fixture XL06 trên cách đã chọn. So correctness trước, rồi đo truy vấn rộng, update, đĩa đỉnh và thời gian phục hồi. Với nhiều phân vùng, không trộn điểm xếp hạng cục bộ thành điểm toàn cục. Dùng thứ tự và cursor chung đã định nghĩa ở XL04. Ghi phép thử chỉ áp dụng khi tách kho là `NOT_RUN` cùng lý do nếu giữ một kho.
 
 **Qua bước khi** — Có quyết định được chứng minh bằng số đo. Đường chọn qua oracle, khôi phục và kiểm hồi quy. Máy chuyên dụng hoặc dịch vụ từ xa chỉ trở thành một quyết định riêng khi tải thực vượt khả năng cấu hình máy cục bộ.
+
+**Thay đổi đang kiểm ở XL07** — Tái dùng FTS5 hiện có để lọc các tệp có thể khớp khi chuỗi tìm tự chứng minh tiền tố token. Kiểm lại kết quả trên byte và hash gốc, giữ thứ tự đường dẫn và cursor. Nếu không suy ra token chắc chắn hoặc có quá nhiều ứng viên từ kho lịch sử, dùng đường đọc phân trang đầy đủ. Trong revision tăng dần, ánh xạ lại tệp nguồn đã mượn theo membership của revision đang phục vụ. Ca qua biên chunk, phân biệt hoa/thường, nhiều tài liệu FTS của một tệp và tệp sau đổi tên đã qua test Go. CLI/MCP/Explorer HTTP giữ kết quả đúng trên Vittrade. Đang đo lại hai mốc trước khi quyết định kho vật lý. [SQLite FTS5](https://sqlite.org/fts5.html#fts5_prefix_queries)
+
+**Ngân sách RAM đã đo lại** — Giới hạn cửa sổ ánh xạ object pack trong tiến trình Git được Maps tạo ở 32 MiB, tổng phần pack được Git ánh xạ đồng thời ở 128 MiB mỗi tiến trình. Các giới hạn này áp dụng cho cửa sổ đọc, độc lập với dung lượng repo. Lượt 10 GB riêng dùng đúng revision và oracle của XL06. RSS đỉnh giảm từ 2.967.162.880 xuống 462.745.600 byte. Nạp lạnh từ 771,13 thành 771,36 giây. Đọc cây Git 54 ms, xác minh nguồn 383,62 giây, giao dịch SQLite gồm đọc lại và FTS 376,97 giây. Lượt này chỉ đo nạp và oracle. Xem `xl07-10gb-memory-receipt.json`. [Git config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corepackedGitLimit)
+
+**Đo truy vấn FTS5 ở 1 GB** — `xl07-1gb-fts-receipt.json` ghi 30/30 truy vấn đúng trong một trang. p50 508 ms và p95 1,04 giây, giảm từ p95 14,01 giây trên cùng fixture. Ba lượt kiểm ở revision vừa sửa đều đúng, độ trễ lớn nhất 514 ms. Nạp lạnh lượt này 79,65 giây và chạy tiếp sửa một tệp 5,95 giây. Mốc 10 GB đang chạy để định lượng các từ khóa phổ biến và các khoản tăng thêm theo quy mô.
+
+**Đọc ứng viên FTS5 bằng metadata nhỏ** — Kho mới giữ ánh xạ document ID đến tệp trong cùng giao dịch ghi FTS, tránh mở bản ghi văn bản FTS khi lấy danh sách ứng viên. Stage và kho cũ dùng phép chiếu FTS trước đây. Lượt 1 GB đạt 30/30, một trang mỗi truy vấn, p95 531 ms theo `xl07-1gb-compact-fts-receipt.json`. Lượt này chồng thời gian với lượt dựng 10 GB trên cùng volume nhưng ở state riêng. Test native Vittrade và test mở lại schema cũ đã qua. Lượt 10 GB dùng phép chiếu FTS cũ đạt 30/30 trong một trang và p50 524 ms, nhưng p95 7,44 giây vì ba truy vấn từ khóa chung mất 7,17–7,54 giây. Lượt đó chồng với phiên chuẩn bị/ghi state riêng. Log `xl07-scale-10gb.log` giữ số liệu. Lượt 10 GB dùng ánh xạ document ID đạt 30/30 trong một trang, p50 551 ms và p95 716 ms. Ba truy vấn ở revision vừa chỉnh sửa đúng, độ trễ lớn nhất 819 ms.
+
+**Quyết định XL07** — Giữ một kho vật lý SQLite và công bố nguyên tử theo revision cho chuỗi thử tiếp theo. Lượt 10 GB cuối cùng đối chiếu 0 sai khác với oracle, đạt p95 716 ms và RAM đỉnh 337.121.280 byte. Số đo WAL chỉ khoảng 16,39 MB, tìm kiếm đã đạt mục tiêu với metadata nhỏ, và phục hồi lô chạy lại đúng job trong khi generation cũ vẫn đọc được. Hai ca dành riêng cho kho phân vùng là `NOT_RUN_SINGLE_STORE`. Lượt ghi lạnh 14 phút 47 giây chồng một phần với lần đo khác. Dùng số đo ổ độc lập của XL06 để dự báo dung lượng.
+
+Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục tiêu 30 giây. Ca trước chạy lại mất 26,59 giây. Tốc độ cập nhật còn phụ thuộc kích thước bản sao pack Git và số đường dẫn cần xác minh. Các từ khóa không có tiền tố token chắc chắn hoặc gặp quá nhiều ứng viên lịch sử vẫn dùng đọc phân trang. Hai giới hạn này được theo dõi trong XL08. [Biên nhận XL07](#bảng-theo-dõi)
 
 ## XL08 — Đo 30 GB và nghiệm thu văn bản ở 100 GB
 
@@ -377,3 +389,8 @@ Cập nhật dùng lại 4.092 tệp. Bản sao Git tạm vẫn là 220.621.134 
 | 25/11/2026 | XL06 | DOING | Pilot 1 GB hoàn thành 30/30 truy vấn, p95 14,01 giây. Preflight cho lượt 10 GB đạt. | `xl06-pilot-1gb-receipt.json`, `xl06-scale-10gb.log` |
 | 25/11/2026 | XL06 | DONE | 1 GB và 10 GB khớp oracle. 10 GB đạt 30/30 truy vấn, vượt mục tiêu p95 và RAM. | `xl06-10gb-receipt.json` |
 | 25/11/2026 | XL07 | DOING | Kiểm kích thước cửa sổ Git và đường đọc FTS trước khi quyết định kho vật lý. | So lại đúng dữ liệu, thời gian và RAM sau thay đổi. |
+| 25/11/2026 | XL07 | DOING | Đo riêng 10 GB sau khi giới hạn ánh xạ Git, RSS còn khoảng 441 MiB và oracle khớp. | `xl07-10gb-memory-receipt.json`. Đang đo FTS5 đầy đủ. |
+| 25/11/2026 | XL07 | DOING | FTS5 ở 1 GB có 30/30 đúng, p95 1,04 giây. Đang chạy kiểm 10 GB. | `xl07-1gb-fts-receipt.json` |
+| 25/11/2026 | XL07 | DOING | Lượt 10 GB lọc FTS qua oracle, p95 7,44 giây do từ khóa phổ biến. | So với biến thể ánh xạ document ID. |
+| 25/11/2026 | XL07 | DONE | Giữ một SQLite. 10 GB khớp oracle, p95 0,716 giây, RAM đỉnh 337 MB. | `xl07-layout-receipt.json` |
+| 25/11/2026 | XL08 | DOING | Bắt đầu preflight cho 30 GB, tải nhiều tệp và quy trình ngắt thử. | Chốt số đo 30 GB trước khi quyết định budget 100 GB. |

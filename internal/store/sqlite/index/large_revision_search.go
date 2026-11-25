@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -39,6 +40,28 @@ type revisionSearchFile struct {
 	path, hash  string
 }
 
+const revisionMetadataBudget = 256
+
+// Read the small document mapping without loading the original FTS content
+// row. Older sealed databases retain the original virtual-table projection.
+func (s *RevisionStage) revisionFTSFrom() string {
+	if s.hasFTSDocs {
+		return `FROM revision_stage_fts
+CROSS JOIN revision_stage_fts_docs d ON d.document=revision_stage_fts.rowid
+CROSS JOIN revision_stage_files f ON f.entry=d.entry`
+	}
+	return `FROM revision_stage_fts
+CROSS JOIN revision_stage_files f ON f.entry=revision_stage_fts.entry`
+}
+
+func (s *RevisionStage) revisionFTSSelection() string {
+	// CROSS JOIN keeps one posting-list scan. LIMIT bounds the ordered
+	// candidates even when a term occurs throughout the revision.
+	return "SELECT f.entry,f.path,f.byte_length,f.hash " + s.revisionFTSFrom() + `
+WHERE revision_stage_fts MATCH ? AND f.exclusion IS NULL AND f.path>=?
+AND (f.path>? OR f.byte_length>?) ORDER BY f.path LIMIT ?`
+}
+
 // SearchRevisionText enumerates exact original UTF-8 substrings. Its cursor
 // normally came from the caller's authenticated generation-bound cursor.
 func (s *RevisionStage) SearchRevisionText(ctx context.Context, input RevisionTextRequest) (RevisionTextPage, error) {
@@ -54,36 +77,47 @@ func (s *RevisionStage) SearchRevisionText(ctx context.Context, input RevisionTe
 		}
 	}
 	result := RevisionTextPage{Hits: make([]RevisionTextHit, 0, input.Limit)}
-	const metadataBudget = 256
 	visited := 0
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		state, err := s.readCheckpoint(ctx, tx)
 		if err != nil || !state.Complete {
 			return errors.Join(ErrRevisionStageConflict, err)
 		}
-		records, err := tx.QueryContext(ctx, `
+		selection := `
 SELECT entry,path,byte_length,hash FROM revision_stage_files
-WHERE exclusion IS NULL AND path>=? ORDER BY path LIMIT ?`, after.Path, metadataBudget+1)
-		if err != nil {
-			return err
-		}
-		defer records.Close()
-		files := make([]revisionSearchFile, 0, metadataBudget+1)
-		for records.Next() {
-			var file revisionSearchFile
-			if err := records.Scan(&file.entry, &file.path, &file.size, &file.hash); err != nil {
+WHERE exclusion IS NULL AND path>=? ORDER BY path LIMIT ?`
+		params := []any{after.Path, revisionMetadataBudget + 1}
+		fts := revisionRequiredToken(input.Query)
+		var files []revisionSearchFile
+		recordsSeen := 0
+		if fts != "" && s.hasOrigins {
+			bindings, err := revisionOriginBindings(ctx, tx)
+			if err != nil {
 				return err
 			}
-			if file.entry < 1 || file.entry > state.CompletedFiles || file.size < 0 || !model.ValidDigest(file.hash) {
-				return ErrRevisionStageConflict
+			if len(bindings) != 0 {
+				var complete bool
+				files, complete, err = s.revisionSparseOriginCandidates(ctx, tx, bindings, fts, after, state.CompletedFiles)
+				if err != nil {
+					return err
+				}
+				if !complete {
+					fts = ""
+				}
 			}
-			files = append(files, file)
 		}
-		if err := errors.Join(records.Err(), records.Close()); err != nil {
-			return err
+		if fts != "" {
+			selection = s.revisionFTSSelection()
+			params = []any{fts, after.Path, after.Path, after.End, revisionMetadataBudget + 1}
+		}
+		if files == nil {
+			files, recordsSeen, err = revisionSearchRows(ctx, tx, state.CompletedFiles, selection, params...)
+			if err != nil {
+				return err
+			}
 		}
 		for i, file := range files {
-			if i == metadataBudget {
+			if i == revisionMetadataBudget {
 				result.Next = &RevisionTextPosition{Path: file.path, Entry: file.entry}
 				result.BudgetReached = true
 				return nil
@@ -111,12 +145,156 @@ WHERE exclusion IS NULL AND path>=? ORDER BY path LIMIT ?`, after.Path, metadata
 				return nil
 			}
 		}
+		if fts != "" && recordsSeen > revisionMetadataBudget {
+			// More matching documents may exist even when several candidate
+			// chunks were deduplicated to the same logical source file.
+			last := files[len(files)-1]
+			result.Next = &RevisionTextPosition{Path: last.path, Entry: last.entry, End: last.size}
+			result.BudgetReached = true
+		}
 		return nil
 	})
 	if err != nil {
 		return RevisionTextPage{}, err
 	}
 	return result, nil
+}
+
+func revisionSearchRows(ctx context.Context, tx *sql.Tx, completed int64, query string, params ...any) ([]revisionSearchFile, int, error) {
+	rows, err := tx.QueryContext(ctx, query, params...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	files := make([]revisionSearchFile, 0, revisionMetadataBudget+1)
+	count := 0
+	for rows.Next() {
+		count++
+		var file revisionSearchFile
+		if err := rows.Scan(&file.entry, &file.path, &file.size, &file.hash); err != nil {
+			return nil, 0, err
+		}
+		if file.entry < 1 || file.entry > completed || file.size < 0 || !model.ValidDigest(file.hash) {
+			return nil, 0, ErrRevisionStageConflict
+		}
+		if len(files) == 0 || files[len(files)-1].entry != file.entry {
+			files = append(files, file)
+		}
+	}
+	return files, count, errors.Join(rows.Err(), rows.Close())
+}
+
+const revisionSearchOriginBudget = 4
+
+func revisionOriginBindings(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT origin_binding FROM revision_stage_origins WHERE origin_binding IS NOT NULL LIMIT ?", revisionSearchOriginBudget+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bindings := make([]string, 0, revisionSearchOriginBudget+1)
+	for rows.Next() {
+		var binding string
+		if err := rows.Scan(&binding); err != nil {
+			return nil, err
+		}
+		bindings = append(bindings, binding)
+	}
+	return bindings, errors.Join(rows.Err(), rows.Close())
+}
+
+// Match against the authenticated physical FTS rows, then resolve their paths
+// through current membership. A dense query falls back to ordinary paging so
+// aliases or results in other owners are never skipped.
+func (s *RevisionStage) revisionSparseOriginCandidates(ctx context.Context, tx *sql.Tx, bindings []string, terms string,
+	after RevisionTextPosition, completed int64) ([]revisionSearchFile, bool, error) {
+	if len(bindings) > revisionSearchOriginBudget {
+		return nil, false, nil
+	}
+	files, count, err := revisionSearchRows(ctx, tx, completed, s.revisionFTSSelection(), terms, after.Path, after.Path, after.End, revisionMetadataBudget+1)
+	if err != nil || count > revisionMetadataBudget {
+		return nil, false, err
+	}
+	for _, binding := range bindings {
+		var paths []string
+		err := s.withSourceOrigin(ctx, RevisionSourceOrigin{Binding: binding}, func(base *RevisionStage) error {
+			return base.transaction(ctx, func(db *sql.Tx) error {
+				rows, err := db.QueryContext(ctx, "SELECT f.path "+base.revisionFTSFrom()+
+					" WHERE revision_stage_fts MATCH ? AND f.exclusion IS NULL LIMIT ?", terms, revisionMetadataBudget+1)
+				if err != nil {
+					return err
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var path string
+					if err := rows.Scan(&path); err != nil {
+						return err
+					}
+					paths = append(paths, path)
+				}
+				return errors.Join(rows.Err(), rows.Close())
+			})
+		})
+		if err != nil || len(paths) > revisionMetadataBudget {
+			return nil, false, err
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		params := []any{binding}
+		for _, path := range paths {
+			params = append(params, path)
+		}
+		params = append(params, after.Path, after.Path, after.End, revisionMetadataBudget+1)
+		text := `
+SELECT f.entry,f.path,f.byte_length,f.hash FROM revision_stage_origins o JOIN revision_stage_files f ON f.entry=o.entry
+WHERE o.origin_binding=? AND o.origin_path IN (` + strings.Repeat("?,", len(paths)-1) + `?)
+AND f.exclusion IS NULL AND f.path>=? AND (f.path>? OR f.byte_length>?) ORDER BY f.path LIMIT ?`
+		aliases, _, err := revisionSearchRows(ctx, tx, completed, text, params...)
+		if err != nil || len(files)+len(aliases) > revisionMetadataBudget {
+			return nil, false, err
+		}
+		files = append(files, aliases...)
+	}
+	slices.SortFunc(files, func(a, b revisionSearchFile) int { return strings.Compare(a.path, b.path) })
+	return files, true, nil
+}
+
+// An ASCII separator inside the query guarantees the start of the next
+// unicode61 token. If the query also includes its ending separator the term
+// is exact, otherwise the token may continue and requires a prefix match.
+// The capture overlap includes the entire query at a chunk boundary.
+func revisionRequiredToken(query string) string {
+	var word string
+	exact := false
+	for i := 0; i < len(query); {
+		if !revisionASCIIToken(query[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(query) && revisionASCIIToken(query[i]) {
+			i++
+		}
+		if start == 0 || query[start-1] >= utf8.RuneSelf || i-start < 3 {
+			continue
+		}
+		closed := i < len(query) && query[i] < utf8.RuneSelf
+		if i-start > len(word) || i-start == len(word) && closed && !exact {
+			word, exact = query[start:i], closed
+		}
+	}
+	if word == "" {
+		return ""
+	}
+	if !exact {
+		return "\"" + word + "\"*"
+	}
+	return "\"" + word + "\""
+}
+
+func revisionASCIIToken(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func (s *RevisionStage) scanSearchFile(ctx context.Context, tx *sql.Tx, file revisionSearchFile, lower int64, input RevisionTextRequest,

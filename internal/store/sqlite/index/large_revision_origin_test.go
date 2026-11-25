@@ -97,4 +97,28 @@ func TestRevisionOriginReusesVerifiedSourceAndSearch(t *testing.T) {
 	if err != nil || string(rangeBytes.Data) != string(body) {
 		t.Fatalf("reused source did not match rebuilt bytes: %q, %v", rangeBytes.Data, err)
 	}
+
+	_, mixed := open("d")
+	mixed.SetRevisionOriginReader(resolve)
+	filler := []byte("unrelated source")
+	fillerHash := fmt.Sprintf("%x", sha256.Sum256(filler))
+	for batch := int64(1); batch <= 3; batch++ {
+		work := RevisionStageBatch{Number: batch}
+		for row := int64(1); row <= 90; row++ {
+			entry := (batch-1)*90 + row
+			work.Parts = append(work.Parts, RevisionStagePart{Entry: entry, Path: fmt.Sprintf("a%03d.dart", entry),
+				FileSize: int64(len(filler)), FileSHA256: fillerHash, Data: filler})
+		}
+		if err := mixed.CommitBatch(ctx, work); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous.Entry, previous.Path = 271, "z-renamed.dart"
+	if err := mixed.CommitBatch(ctx, RevisionStageBatch{Number: 4, Complete: true, Parts: []RevisionStagePart{previous}}); err != nil {
+		t.Fatal(err)
+	}
+	anchored, err := mixed.SearchRevisionText(ctx, RevisionTextRequest{Query: "incremental marker", Limit: 5, MaxChunks: 8})
+	if err != nil || len(anchored.Hits) != 1 || anchored.Hits[0].Path != previous.Path || anchored.Hits[0].Start != 5 {
+		t.Fatalf("FTS lookup did not map verified historical candidates onto the current path: %+v, %v", anchored, err)
+	}
 }

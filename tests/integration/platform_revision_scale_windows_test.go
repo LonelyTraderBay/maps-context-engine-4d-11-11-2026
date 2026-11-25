@@ -234,6 +234,8 @@ func TestWindowsLargeRevisionScale(t *testing.T) {
 		if editedGeneration == generation {
 			t.Fatal("the updated revision reused the published generation")
 		}
+		t.Log("query probes on the edited revision")
+		measureScaleQueries(t, command, binding, editedGeneration, editedFiles, 3)
 		if back := build(revision, "switch_pinned_branch_back"); !bytes.Contains(back, []byte("generation="+generation)) {
 			t.Fatal("switch to original parent did not recover its authenticated publication")
 		}
@@ -241,6 +243,7 @@ func TestWindowsLargeRevisionScale(t *testing.T) {
 		if size < 1_000_000_000 {
 			tries = 3
 		}
+		t.Log("query series on the original revision")
 		measureScaleQueries(t, command, binding, generation, files, tries)
 	}, repo)
 }

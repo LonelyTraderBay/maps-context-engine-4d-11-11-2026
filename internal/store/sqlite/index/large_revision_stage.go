@@ -54,6 +54,10 @@ CREATE TABLE revision_stage_chunks (
 	PRIMARY KEY(entry, offset)
 ) STRICT;
 CREATE VIRTUAL TABLE revision_stage_fts USING fts5(entry UNINDEXED, body, tokenize='unicode61');
+CREATE TABLE revision_stage_fts_docs (
+	document INTEGER PRIMARY KEY,
+	entry INTEGER NOT NULL REFERENCES revision_stage_files(entry)
+) STRICT;
 `
 
 // RevisionStage borrows a single writer from the owner of a private staging
@@ -63,6 +67,7 @@ type RevisionStage struct {
 	binding    string
 	sealed     bool
 	hasOrigins bool
+	hasFTSDocs bool
 	origins    RevisionOriginReader
 	authorize  func(context.Context, string) error
 }
@@ -127,6 +132,9 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 		if _, err := s.readCheckpoint(ctx, tx); err != nil {
 			return err
 		}
+		if err := s.readRevisionFTSCapability(ctx, tx); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, revisionOriginSchema)
 		return err
 	})
@@ -150,6 +158,9 @@ func OpenSealedRevisionStage(ctx context.Context, db *sql.DB, binding string, au
 			return err
 		}
 		s.hasOrigins = count == 1
+		if err := s.readRevisionFTSCapability(ctx, tx); err != nil {
+			return err
+		}
 		var err error
 		state, err = s.readCheckpoint(ctx, tx)
 		return err
@@ -161,6 +172,10 @@ func OpenSealedRevisionStage(ctx context.Context, db *sql.DB, binding string, au
 		return nil, ErrRevisionStageConflict
 	}
 	return s, nil
+}
+
+func (s *RevisionStage) readRevisionFTSCapability(ctx context.Context, tx *sql.Tx) error {
+	return tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='revision_stage_fts_docs')").Scan(&s.hasFTSDocs)
 }
 
 func (s *RevisionStage) Checkpoint(ctx context.Context) (RevisionStageCheckpoint, error) {
@@ -287,7 +302,7 @@ func (s *RevisionStage) stagePart(ctx context.Context, tx *sql.Tx, state *Revisi
 			part.Entry, part.Offset, part.Data, hex.EncodeToString(hash[:])); err != nil {
 			return err
 		}
-		if err := stageRevisionText(ctx, tx, part); err != nil {
+		if err := s.stageRevisionText(ctx, tx, part); err != nil {
 			return err
 		}
 	}

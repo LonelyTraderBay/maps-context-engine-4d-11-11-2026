@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS revision_stage_origins(
     origin_path TEXT,
     CHECK((origin_binding IS NULL)=(origin_path IS NULL))
 ) STRICT;
-CREATE INDEX IF NOT EXISTS revision_stage_origin_object ON revision_stage_origins(object_id,entry);`
+CREATE INDEX IF NOT EXISTS revision_stage_origin_object ON revision_stage_origins(object_id,entry);
+CREATE INDEX IF NOT EXISTS revision_stage_origin_membership ON revision_stage_origins(origin_binding,origin_path)
+WHERE origin_binding IS NOT NULL;`
 
 type RevisionSourceOrigin struct {
 	Binding, Path string

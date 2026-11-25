@@ -18,7 +18,7 @@ const maxRevisionTextQueryBytes = 512 * utf8.UTFMax
 // stageRevisionText stores bounded FTS documents. Preceding bytes keep text
 // spanning a chunk boundary together within the bounded query size. Readers
 // still verify matches against the original ranges, not normalized FTS text.
-func stageRevisionText(ctx context.Context, tx *sql.Tx, part RevisionStagePart) error {
+func (s *RevisionStage) stageRevisionText(ctx context.Context, tx *sql.Tx, part RevisionStagePart) error {
 	prefix := int(min(part.Offset, maxRevisionTextQueryBytes+utf8.UTFMax))
 	document := make([]byte, prefix+len(part.Data))
 	copy(document[prefix:], part.Data)
@@ -74,6 +74,18 @@ WHERE entry=? AND offset<? ORDER BY offset DESC`, part.Entry, part.Offset)
 	}
 	if len(document) == 0 {
 		return nil
+	}
+	if s.hasFTSDocs {
+		row, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_fts_docs(entry) VALUES(?)", part.Entry)
+		if err != nil {
+			return err
+		}
+		id, err := row.LastInsertId()
+		if err != nil || id < 1 {
+			return errors.Join(ErrRevisionStageConflict, err)
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO revision_stage_fts(rowid,entry,body) VALUES(?,?,?)", id, part.Entry, string(document))
+		return err
 	}
 	_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_fts(entry,body) VALUES(?,?)",
 		part.Entry, string(document))
