@@ -339,6 +339,8 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Preflight 100 GB đạt và đã chạy** — Dựa trên đỉnh khi tạo store 30 GB, dự báo khoảng 299 GB đĩa tăng thêm. Dự trù phần tương đương một ảnh khôi phục 224,51 GB và cộng 20% biên dự báo, làm tròn ngân sách 629 GB và giữ riêng 20 GiB dự phòng. Ổ `C:` có trên 722 GB trống trước khi chạy. Lượt 100 GB dùng nguồn sinh thật, có seed và Git tree oracle. Logger ghi tiến độ tạo pack và lập chỉ mục từng phút. Xem `xl08-100gb-preflight.json` và `xl08-scale-100gb.log`. Kết quả vẫn chờ công bố và đối chiếu.
 
+**Fixture 100 GB đã sẵn sàng** — Revision `c8552ef352211fafd5db3fa8f03ad563972a2993` từ bản sao Vittrade và seed `250611`. Sau 26 phút 39 giây, Git đã tạo và kiểm kê 110.648 tệp sinh, 1.729 nhóm đường dẫn, độ sâu bốn, 430.892.459 dòng vật lý và **100.000.000.000 byte nguồn sinh**. Pack và index của Git chiếm 27.036.945.092 byte. SHA-256 oracle sinh là `2a1ef41c5979e73d796756158d8b6c7c639eabd567b6e98f113d32966488233d`. Đây là biên nhận của dữ liệu đầu vào. Lượt lập chỉ mục đang xác minh quota, resume, publication và kết quả đọc.
+
 ## XL09 — Nghiệm thu ngữ nghĩa Dart theo phạm vi đã phân tích
 
 **Nơi làm việc** — [provider protocol](../../../internal/model/provider_stream.go), [mẫu provider TS/JS](../../../packages/ts-provider/provider.go), [plan phụ thuộc](../../../internal/indexer/partition.go).
@@ -364,7 +366,7 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Qua bước khi** — Người khác có thể tái lập kết quả từ receipt và hướng dẫn. Kết quả phát hành chỉ bao gồm những khả năng và quy mô có bằng chứng.
 
-**Chuẩn bị XL10** — Đã viết quy trình nhận commit, kiểm tiến độ, xác minh phạm vi, backup, restore và dựng lại cache theo commit. Native Windows kiểm được binary mới đọc generation XL04, restore bị chặn khi writer còn giữ lease, restore qua CLI sau khi dừng và sau khi công bố, rồi dựng lại đúng hash. Binary XL04 từ chối head có `parent_binding`; scope rollback độc lập giữ generation cũ. Bản mới trả `REVISION_INDEX_ACTIVE` rõ ràng cho lệnh index working-tree hoặc Watch trên cùng profile đang phục vụ commit. Xem `xl10-upgrade-rollback-cli.log`, [vận hành kho](../../STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows) và [hướng dẫn profile](../../../tools/state_profile/README.md#windows-revision-indexing). Số liệu cuối và cổng bàn giao chờ XL08.
+**Chuẩn bị XL10** — Đã viết quy trình nhận commit, kiểm tiến độ, xác minh phạm vi, backup, restore và dựng lại cache theo commit. Native Windows kiểm được binary mới đọc generation XL04, restore bị chặn khi writer còn giữ lease, restore qua CLI sau khi dừng và sau khi công bố, rồi dựng lại đúng hash với identity và epoch của records giữ nguyên qua bước dựng cache. Binary XL04 từ chối head có `parent_binding`. Scope rollback độc lập giữ generation cũ. Bản mới trả `REVISION_INDEX_ACTIVE` rõ ràng cho lệnh index working-tree hoặc Watch trên cùng profile đang phục vụ commit. Cụm năm ca native đạt trong 101,57 giây. Xem `xl10-recovery-receipt.json`, [vận hành kho](../../STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows) và [hướng dẫn profile](../../../tools/state_profile/README.md#windows-revision-indexing). Số liệu cuối và cổng bàn giao chờ XL08.
 
 ## Ma trận chống bỏ sót
 
@@ -413,4 +415,5 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 | 25/11/2026 | XL08 | DOING | 30 GB qua quota, resume, oracle và 30/30 truy vấn. Lượt 100 GB đã vượt preflight và đang tạo pack. | `xl08-30gb-receipt.json`, `xl08-100gb-preflight.json` |
 | 25/11/2026 | XL09 | DOING | Lượt 100 GB đã khởi chạy. Chuẩn bị bộ phân tích Dart độc lập vì phụ thuộc XL05 đã đạt. | Ghim SDK/analyzer và kiểm luồng native. |
 | 25/11/2026 | XL09 | DONE | Hai package trong fixture khớp dựng sạch khi đổi dependency. Hai tệp Vittrade khớp byte Git, có 17 ký hiệu và 18 quan hệ. | `xl09-dart-receipt.json` |
-| 25/11/2026 | XL10 | TODO | Diễn tập sẵn rollback và cache rebuild bằng hai binary. Chờ số đo XL08 trước khi chốt. | `xl10-upgrade-rollback-cli.log` |
+| 25/11/2026 | XL10 | TODO | Diễn tập sẵn rollback và cache rebuild bằng hai binary. Năm ca native đạt, chờ số đo XL08 trước khi chốt. | `xl10-recovery-receipt.json` |
+| 25/11/2026 | XL08 | DOING | Git tạo fixture 100 GB và xác minh cây với 110.648 tệp sinh. | Chờ quota, resume và xác minh toàn kho. |
