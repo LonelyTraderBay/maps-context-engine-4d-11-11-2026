@@ -101,6 +101,10 @@ func windowsSegments(path string) ([]string, error) {
 }
 
 func openWindowsChild(dir *os.File, segment string, volume uint32, directory bool) (*os.File, error) {
+	return openWindowsChildShared(dir, segment, volume, directory, windowsShare)
+}
+
+func openWindowsChildShared(dir *os.File, segment string, volume uint32, directory bool, share uint32) (*os.File, error) {
 	name, err := windows.NewNTUnicodeString(segment)
 	if err != nil {
 		return nil, err
@@ -118,7 +122,7 @@ func openWindowsChild(dir *os.File, segment string, volume uint32, directory boo
 		}
 		attributes.Length = uint32(unsafe.Sizeof(attributes))
 		var status windows.IO_STATUS_BLOCK
-		return windows.NtCreateFile(&handle, windows.FILE_GENERIC_READ, &attributes, &status, nil, 0, windowsShare, windows.FILE_OPEN, options, 0, 0)
+		return windows.NtCreateFile(&handle, windows.FILE_GENERIC_READ, &attributes, &status, nil, 0, share, windows.FILE_OPEN, options, 0, 0)
 	})
 	if err != nil {
 		switch err {
@@ -192,6 +196,17 @@ func (r *Root) OpenDirectory(path string) (*Root, error) {
 }
 
 func (r *Root) OpenRegular(path string) (*os.File, error) {
+	return r.openRegularShared(path, windowsShare)
+}
+
+// OpenImmutableRegular denies writes and renames while the handle is held.
+// It refuses an existing writer. The caller still verifies ownership and
+// content identity before authorizing reads from the file.
+func (r *Root) OpenImmutableRegular(path string) (*os.File, error) {
+	return r.openRegularShared(path, windows.FILE_SHARE_READ)
+}
+
+func (r *Root) openRegularShared(path string, share uint32) (*os.File, error) {
 	segments, err := windowsSegments(path)
 	if err != nil {
 		return nil, err
@@ -207,7 +222,7 @@ func (r *Root) OpenRegular(path string) (*os.File, error) {
 		}
 		defer dir.Close()
 	}
-	file, err := openWindowsChild(dir, segments[len(segments)-1], r.volume, false)
+	file, err := openWindowsChildShared(dir, segments[len(segments)-1], r.volume, false, share)
 	if err != nil {
 		return nil, err
 	}

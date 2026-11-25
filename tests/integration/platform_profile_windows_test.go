@@ -40,6 +40,10 @@ func TestWindowsProfileRoleProcess(t *testing.T) {
 }
 
 func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
+	testWindowsPackagedProfile(t, nil)
+}
+
+func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsRevisionFixture)) {
 	bin := os.Getenv("MCE4D_WIN_PACKAGE_FIXTURE")
 	if bin == "" {
 		t.Skip("requires the packaged state-profile executable")
@@ -425,6 +429,17 @@ func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
 	if err := json.Unmarshal(out, &slot); err != nil || !slot.Verified || slot.WorktreeID != worktree ||
 		!model.ValidUUID(slot.IndexIncarnation) || !model.ValidUUID(slot.RecordsIncarnation) || slot.IndexIncarnation == slot.RecordsIncarnation {
 		t.Fatalf("worktree staging returned invalid identities: %s, %v", out, err)
+	}
+	if use != nil {
+		prepareSecondWindowsWorktree(t, secondTarget)
+		second := strings.Fields(string(register(0, "0", "0", secondTarget, true)))
+		if len(second) != 5 || !model.ValidUUID(second[2]) || !model.ValidDigest(second[4]) {
+			t.Fatalf("unexpected second revision fixture: %q", second)
+		}
+		run(0, "worktree-create", "--root", root, "--worktree-id", second[2])
+		t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
+		use(ctx, windowsRevisionFixture{bin, root, target, worktree, registration[4], second[2], second[4]})
+		return
 	}
 	worktreeDir := filepath.Join(control, "worktrees", worktree)
 	if marker := readFixture(filepath.Join(worktreeDir, "worktree.json")); !bytes.Contains(marker, []byte(`"stage":"CREATING"`)) {

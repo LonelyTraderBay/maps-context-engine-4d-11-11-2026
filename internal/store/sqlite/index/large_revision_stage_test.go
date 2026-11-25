@@ -198,3 +198,58 @@ func TestLargeStageKeepsExcludedInventoryWithoutSource(t *testing.T) {
 		t.Fatalf("excluded bodies %d, %v", chunks, err)
 	}
 }
+
+func TestRevisionStageReadsOnlyMatchingRanges(t *testing.T) {
+	for _, chunks := range []int{2, 7} {
+		t.Run(fmt.Sprint(chunks), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			db, err := sql.Open("sqlite", fixtureSQLiteURI(filepath.Join(t.TempDir(), "revision.db")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+				t.Fatal(err)
+			}
+			stage, err := OpenRevisionStage(ctx, db, strings.Repeat("a", 64), func(context.Context, string) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			const chunkSize = 64 << 10
+			partData := strings.Repeat("ab ", chunkSize/3) + strings.Repeat("x", chunkSize%3)
+			whole := strings.Repeat(partData, chunks)
+			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(whole)))
+			for i := 0; i < chunks; i++ {
+				part := RevisionStagePart{Entry: 1, Path: "lib/a.dart", FileSize: int64(len(whole)), FileSHA256: hash,
+					Offset: int64(i * chunkSize), Data: []byte(partData)}
+				batch := RevisionStageBatch{Number: int64(i + 1), Parts: []RevisionStagePart{part}, Complete: i == chunks-1}
+				if err := stage.CommitBatch(ctx, batch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := RevisionSourceRangeRequest{Path: "lib/a.dart", FileSHA256: hash, Start: 32, End: 38}
+			result, err := stage.ReadSourceRange(ctx, req)
+			if err != nil || string(result.Data) != whole[req.Start:req.End] || result.ChunksRead != 1 || result.BytesRead != chunkSize {
+				t.Fatalf("range: %#v, error %v", result, err)
+			}
+			req.Start, req.End = chunkSize-2, chunkSize+2
+			result, err = stage.ReadSourceRange(ctx, req)
+			if err != nil || string(result.Data) != whole[req.Start:req.End] || result.ChunksRead != 2 {
+				t.Fatalf("cross-chunk range: %#v, error %v", result, err)
+			}
+			req.FileSHA256 = strings.Repeat("b", 64)
+			if result, err := stage.ReadSourceRange(ctx, req); !errors.Is(err, ErrRevisionStageConflict) || result.Data != nil {
+				t.Fatalf("changed file identity: %#v, error %v", result, err)
+			}
+			req.FileSHA256 = hash
+			if _, err := db.ExecContext(ctx, "UPDATE revision_stage_chunks SET body=? WHERE entry=1 AND offset=0", []byte(strings.Repeat("z", chunkSize))); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := stage.ReadSourceRange(ctx, req); !errors.Is(err, ErrRevisionStageConflict) || result.Data != nil {
+				t.Fatalf("tampered source range: %#v, error %v", result, err)
+			}
+		})
+	}
+}

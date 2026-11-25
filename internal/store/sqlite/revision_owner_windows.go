@@ -1,0 +1,345 @@
+package sqlite
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/catalog"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/paths"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/ports"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
+)
+
+type WindowsRevisionRequest struct {
+	Installation, Worktree, Profile, Revision string
+	MaxDatabaseBytes                          int64
+}
+
+type WindowsRevisionBuildScope struct {
+	Binding           catalog.Binding
+	Target, CommonGit *paths.Root
+	LinkedGit, Digest string
+	Check             func(context.Context, string) error
+	Stage             *index.RevisionStage
+}
+
+type WindowsRevisionPublication struct {
+	Revision, Generation string
+	Manifest             index.RevisionManifest
+	Reused               bool
+}
+
+type WindowsRevisionReadVolume struct {
+	DatabaseBytes, ProofBytes int64
+}
+
+type windowsRevisionScope struct {
+	Files                          windowsMaintenanceFiles
+	Binding                        catalog.Binding
+	IndexIncarnation, ConfigDigest string
+}
+
+func (s windowsRevisionScope) headFor(revision string) windowsRevisionHead {
+	binding := s.Binding
+	head := windowsRevisionHead{
+		Version: 1, Installation: s.Files.profile, Worktree: binding.WorktreeID, Profile: binding.ProfileID,
+		Policy: binding.PolicyDigest, PolicyEpoch: binding.PolicyEpoch, Revision: revision,
+		CatalogIncarnation: binding.CatalogIncarnation, IndexIncarnation: s.IndexIncarnation,
+		BindingRevision: binding.BindingRevision, ConfigDigest: s.ConfigDigest,
+	}
+	// No job-specific fields are populated yet. An operator may change the
+	// execution budget and retry the exact same input.
+	head.Binding = head.draftDigest()
+	return head
+}
+
+func (s windowsRevisionScope) matches(head windowsRevisionHead) bool {
+	head.Generation, head.ProofRoot, head.DatabaseSize, head.Manifest = "", "", 0, index.RevisionManifest{}
+	return head == s.headFor(head.Revision)
+}
+
+func windowsRevisionConfig(ctx context.Context, config windowsMaintenanceFiles) (string, error) {
+	data, present, err := readWindowsScopeFile(ctx, config, windowsGlobalIgnoreName, 1<<20)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return windowsBytesDigest([]byte{0}), nil
+	}
+	return windowsBytesDigest(append([]byte{1}, data...)), nil
+}
+
+func (s windowsRevisionScope) profileFolder(ctx context.Context, create bool) (windowsMaintenanceFiles, error) {
+	return windowsRevisionFolder(ctx, s.Files, "revision-"+s.Binding.ProfileID, s.Files.acl, create)
+}
+
+func windowsRevisionFolder(ctx context.Context, parent windowsMaintenanceFiles, name string, acl windowsControlACL, create bool) (windowsMaintenanceFiles, error) {
+	if create {
+		if err := createWindowsProfileDirectoryWithACL(ctx, parent.control, parent.acl, acl, name); err != nil && !errors.Is(err, ErrProfileExists) {
+			return windowsMaintenanceFiles{}, err
+		}
+	}
+	child, err := parent.openWindowsPoolDirectory(name)
+	if err != nil {
+		return windowsMaintenanceFiles{}, err
+	}
+	child.acl = acl
+	dir, err := child.directory(ctx)
+	if err == nil {
+		err = dir.Close()
+	}
+	if err != nil {
+		return windowsMaintenanceFiles{}, errors.Join(err, child.control.Close())
+	}
+	return child, nil
+}
+
+// RunWindowsRevisionPublication owns staging and publication for one pinned
+// revision. The trusted builder must admit Git bytes under the supplied binding
+// and policy before committing ranges, and return an independent manifest.
+func RunWindowsRevisionPublication(ctx context.Context, req WindowsRevisionRequest,
+	build func(WindowsRevisionBuildScope) (index.RevisionManifest, error)) (WindowsRevisionPublication, error) {
+	return runWindowsRevisionPublication(ctx, req, build, nil)
+}
+
+func runWindowsRevisionPublication(ctx context.Context, req WindowsRevisionRequest,
+	build func(WindowsRevisionBuildScope) (index.RevisionManifest, error), boundary func(string)) (WindowsRevisionPublication, error) {
+	if !model.ValidDigest(req.Profile) || !validWindowsRevisionOID(req.Revision) ||
+		req.MaxDatabaseBytes < 1 || build == nil {
+		return WindowsRevisionPublication{}, ErrProfileInput
+	}
+	return withWindowsStoreWriter(ctx, req.Installation, "worktree", req.Worktree, "index\x00"+req.Profile,
+		ports.SharedLease, 5*time.Second, func(o windowsStoreMaintenance) (out WindowsRevisionPublication, resultErr error) {
+			binding, err := o.readIndexBinding(ctx, req.Profile)
+			if err != nil {
+				return out, err
+			}
+			slot, err := o.files.readWindowsWorktreeStage(ctx)
+			if err != nil {
+				return out, err
+			}
+			target, err := openWindowsApprovedRegistrationRoot(binding.CanonicalRoot, o.profile.TargetRoots)
+			if err != nil {
+				return out, err
+			}
+			defer func() { resultErr = errors.Join(resultErr, target.Close()) }()
+			common, linked, err := openWindowsApprovedGitMetadata(target, o.profile.TargetRoots)
+			if err != nil {
+				return out, err
+			}
+			defer func() { resultErr = errors.Join(resultErr, common.Close()) }()
+			installation, err := paths.OpenRoot(req.Installation)
+			if err != nil {
+				return out, err
+			}
+			defer func() { resultErr = errors.Join(resultErr, installation.Close()) }()
+			config := o.catalogControl
+			config.control = installation
+			configDigest, err := windowsRevisionConfig(ctx, config)
+			if err != nil {
+				return out, err
+			}
+			scope := windowsRevisionScope{o.files, binding, slot.IndexIncarnation, configDigest}
+			check := func(ctx context.Context, path string) error {
+				if path != "" {
+					return errors.Join(ctx.Err(), policy.CheckConfiguredPath(path, binding.Policy.DeniedGlobs))
+				}
+				return errors.Join(ctx.Err(), o.check(), o.files.checkServe(ctx, ""), binding.VerifyRoots(target, common, linked))
+			}
+			confirm := func(ctx context.Context) error {
+				if err := check(ctx, ""); err != nil {
+					return err
+				}
+				now, err := windowsRevisionConfig(ctx, config)
+				if err != nil || now != configDigest {
+					return errors.Join(ErrStateChanged, err)
+				}
+				return nil
+			}
+			input := WindowsRevisionBuildScope{Binding: binding, Target: target, CommonGit: common, LinkedGit: linked, Check: check}
+			return scope.publish(ctx, req, confirm, input, build, boundary)
+		})
+}
+
+func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRequest, confirm func(context.Context) error,
+	input WindowsRevisionBuildScope, build func(WindowsRevisionBuildScope) (index.RevisionManifest, error),
+	boundary func(string)) (out WindowsRevisionPublication, resultErr error) {
+	if err := confirm(ctx); err != nil {
+		return out, err
+	}
+	profile, err := s.profileFolder(ctx, true)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, profile.control.Close()) }()
+	active, expected, err := profile.readRevisionHead(ctx, req.Profile)
+	if err != nil {
+		return out, err
+	}
+	next := s.headFor(req.Revision)
+	job, err := windowsRevisionFolder(ctx, profile, "job-"+next.Binding, profile.acl, expected == "" || active.Binding != next.Binding)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, job.control.Close()) }()
+	draft, seen, err := job.readRevisionRecord(ctx, windowsRevisionDraftName, req.Profile)
+	if err != nil {
+		return out, err
+	}
+	if seen == "" {
+		if active.Binding == next.Binding {
+			return out, ErrStoreRecoveryRequired
+		}
+		if existing, err := job.control.OpenDirectory("data"); err == nil {
+			return out, errors.Join(ErrStoreRecoveryRequired, existing.Close())
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return out, err
+		}
+		raw, err := json.Marshal(next)
+		if err != nil {
+			return out, err
+		}
+		if err := job.publishStagedWorktreeFile(ctx, windowsRevisionDraftName, raw); err != nil {
+			return out, err
+		}
+	} else if draft != next {
+		return out, ErrStoreRecoveryRequired
+	}
+	sealed, receipt, err := job.readRevisionRecord(ctx, windowsRevisionSealName, req.Profile)
+	if err != nil {
+		return out, err
+	}
+	if active.Binding == next.Binding && (receipt == "" || active != sealed) {
+		return out, ErrStoreRecoveryRequired
+	}
+	if receipt != "" && (!s.matches(sealed) || next.Binding != sealed.Binding) {
+		return out, ErrStoreRecoveryRequired
+	}
+	acl := windowsControlACL{owner: job.acl.owner, inheritOwner: true}
+	data, err := windowsRevisionFolder(ctx, job, "data", acl, receipt == "")
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, data.control.Close()) }()
+	if receipt == "" {
+		input.Digest = next.Binding
+		next, err = buildWindowsRevisionDraft(ctx, data, next, req.MaxDatabaseBytes, input, build)
+		if err != nil {
+			return out, err
+		}
+	} else {
+		next = sealed
+	}
+	verified, err := openWindowsSealedRevisionDatabase(ctx, data.control, next.proof(), data.acl.check, input.Check)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, verified.close()) }()
+	checkpoint, err := verified.Checkpoint(ctx)
+	if err != nil || checkpoint.CompletedFiles != next.Manifest.Entries {
+		return out, errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	if err := confirm(ctx); err != nil {
+		return out, err
+	}
+	if receipt == "" {
+		raw, err := json.Marshal(next)
+		if err != nil {
+			return out, err
+		}
+		if err := job.publishStagedWorktreeFile(ctx, windowsRevisionSealName, raw); err != nil {
+			return out, err
+		}
+	}
+	reused := active == next
+	if !reused {
+		if err := profile.writeRevisionHead(ctx, expected, next, confirm, boundary); err != nil {
+			return out, err
+		}
+	}
+	return WindowsRevisionPublication{Revision: next.Revision, Generation: next.Generation, Manifest: next.Manifest, Reused: reused}, nil
+}
+
+func (h windowsRevisionHead) proof() windowsRevisionDatabaseProof {
+	return windowsRevisionDatabaseProof{binding: h.Binding, size: h.DatabaseSize, root: h.ProofRoot}
+}
+
+// ReadWindowsPublishedRevision pins one authenticated generation while the
+// trusted callback assembles its response. Deliver buffered responses only
+// after a successful return. The callback must not retain the stage.
+func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, profile string,
+	use func(WindowsRevisionPublication, *index.RevisionStage) error) (out WindowsRevisionReadVolume, resultErr error) {
+	if use == nil {
+		return out, ErrProfileInput
+	}
+	pools, err := openWindowsScopedPools(ctx, installation, worktree, profile, false)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, pools.Close()) }()
+	configDigest, err := windowsRevisionConfig(ctx, pools.config)
+	if err != nil {
+		return out, err
+	}
+	s := windowsRevisionScope{pools.worktree, pools.binding, pools.Summary.IndexIncarnation, configDigest}
+	folder, err := s.profileFolder(ctx, false)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, folder.control.Close()) }()
+	head, expected, err := folder.readRevisionHead(ctx, profile)
+	if err != nil {
+		return out, err
+	}
+	if expected == "" {
+		return out, os.ErrNotExist
+	}
+	if !s.matches(head) {
+		return out, ErrProfileDenied
+	}
+	job, err := windowsRevisionFolder(ctx, folder, "job-"+head.Binding, folder.acl, false)
+	if err != nil {
+		return out, errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, job.control.Close()) }()
+	sealed, receipt, err := job.readRevisionRecord(ctx, windowsRevisionSealName, profile)
+	if err != nil || receipt == "" || sealed != head {
+		return out, errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	data, err := windowsRevisionFolder(ctx, job, "data", windowsControlACL{owner: job.acl.owner, inheritOwner: true}, false)
+	if err != nil {
+		return out, errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, data.control.Close()) }()
+	check := func(ctx context.Context, name string) error {
+		if name != "" {
+			return errors.Join(ctx.Err(), policy.CheckConfiguredPath(name, s.Binding.Policy.DeniedGlobs))
+		}
+		if err := pools.CheckObservationBinding(ctx); err != nil {
+			return err
+		}
+		now, err := windowsRevisionConfig(ctx, pools.config)
+		if err != nil || now != configDigest {
+			return errors.Join(ErrStateChanged, err)
+		}
+		return nil
+	}
+	verified, err := openWindowsSealedRevisionDatabase(ctx, data.control, head.proof(), data.acl.check, check)
+	if err != nil {
+		return out, err
+	}
+	defer func() { resultErr = errors.Join(resultErr, verified.close()) }()
+	publication := WindowsRevisionPublication{Revision: head.Revision, Generation: head.Generation, Manifest: head.Manifest}
+	if err := use(publication, verified.RevisionStage); err != nil {
+		return out, err
+	}
+	if err := check(ctx, ""); err != nil {
+		return out, err
+	}
+	return WindowsRevisionReadVolume{DatabaseBytes: verified.disk.dataBytes, ProofBytes: verified.disk.proofBytes}, nil
+}

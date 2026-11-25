@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **3/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **4/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -19,8 +19,8 @@
 | 1 | XL00 | Đo baseline và xác lập ngân sách | — | DONE | Biên nhận XL00-c0e00f28 ở dưới |
 | 2 | XL01 | Kiểm kê theo revision và kiểm chứng byte nguồn | XL00 | DONE | Biên nhận XL01 trong mục bên dưới |
 | 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DONE | Biên nhận XL02 trong mục bên dưới |
-| 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DOING | — |
-| 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | TODO | — |
+| 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DONE | `xl03-owner-receipt.json` |
+| 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DOING | — |
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | TODO | — |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | TODO | — |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | TODO | — |
@@ -201,14 +201,28 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 
 **Đầu ra cho XL04** — Một generation công bố tham chiếu đầy đủ catalog, source và search cùng revision. Job đang staging đọc được tiến độ qua giao tiếp quản trị đã duyệt. Người đọc thường chỉ dùng generation đã công bố.
 
-- [ ] Thêm `TestLargePublicationCrashBoundaries` ở điểm trước commit lô, sau commit lô, trước đổi con trỏ active và sau đổi con trỏ active. Sau khi mở lại, xác nhận người đọc thấy toàn bộ generation cũ hoặc mới, và việc retry cho kết quả nhất quán.
-- [ ] Thêm `TestLargeResumeRechecksPolicy` cho đổi policy, thu hồi quyền, job thứ hai cùng worktree, reader đang mở và job trên worktree khác. Đối chiếu cả dữ liệu đã ghi lẫn dữ liệu trả về.
-- [ ] Thêm `TestLargeReadStaysWithinPageBudget`. Dùng hai kho khác dung lượng và một request đọc page/đoạn nguồn giống nhau. Đếm bytes từ reader thử và kiểm không chạm dữ liệu ngoài trang hoặc chunk đã xác minh. Kiểm file nguồn lớn hơn trần trả lời, file bị thay sau niêm phong, đổi head và thu hồi quyền khi reader đang mở. Đính kèm phép đo RSS/native và số byte ngoài metadata cần đọc vào receipt. XL04 chỉ bắt đầu khi đường đọc theo trang đã chạy thật qua owner.
-- [ ] Dùng cơ chế lease/owner. Xác minh coverage, số mục, danh tính và digest bằng truy vấn theo trang hoặc luồng tuần tự trước publish. Đổi con trỏ duy nhất qua cửa đã xác thực, so active head dự kiến để job cũ không ghi đè job mới. Truy vấn phải đọc được generation trước đó khi hết đĩa hoặc hủy. Có lỗi tại điểm không rõ commit thì đối soát trước khi thử lại.
-- [ ] Kiểm migration, kho cũ, backup/restore và GC. GC giữ mọi blob hoặc phân vùng còn được generation đã giữ lại tham chiếu. Kiểm crash bằng profile riêng với dữ liệu bỏ được, dùng quota hiệu lực để mô phỏng thiếu chỗ.
-- [ ] Đặt các ca owner trong `tests/integration/platform_large_revision_windows_test.go`. Chạy trên Windows với material của XL00, dùng `go test -count=1 -v ./tests/integration -run '^TestLarge(PublicationCrashBoundaries|ResumeRechecksPolicy|ReadStaysWithinPageBudget)$'` và kiểm test không skip. Chạy thêm `go test ./internal/store/sqlite/... ./tests/integration`. Ghi biên nhận Linux/WSL2 riêng khi có.
+- [x] Thêm `TestLargePublicationCrashBoundaries` ở điểm trước commit lô, sau commit lô, trước đổi con trỏ active và sau đổi con trỏ active. Sau khi mở lại, xác nhận người đọc thấy toàn bộ generation cũ hoặc mới, và việc retry cho kết quả nhất quán.
+- [x] Thêm `TestLargeResumeRechecksPolicy` cho đổi policy, thu hồi quyền, job thứ hai cùng worktree, reader đang mở và job trên worktree khác. Đối chiếu cả dữ liệu đã ghi lẫn dữ liệu trả về.
+- [x] Thêm `TestLargeReadStaysWithinPageBudget`. Dùng hai kho khác dung lượng và một request đọc page/đoạn nguồn giống nhau. Đếm bytes từ reader thử và kiểm không chạm dữ liệu ngoài trang hoặc chunk đã xác minh. Kiểm file nguồn lớn hơn trần trả lời, file bị thay sau niêm phong, đổi head và thu hồi quyền khi reader đang mở. Đính kèm phép đo RSS/native và số byte ngoài metadata cần đọc vào receipt. XL04 chỉ bắt đầu khi đường đọc theo trang đã chạy thật qua owner.
+- [x] Dùng cơ chế lease/owner. Xác minh coverage, số mục, danh tính và digest bằng truy vấn theo trang hoặc luồng tuần tự trước publish. Đổi con trỏ duy nhất qua cửa đã xác thực, so active head dự kiến để job cũ không ghi đè job mới. Truy vấn phải đọc được generation trước đó khi hết đĩa hoặc hủy. Có lỗi tại điểm không rõ commit thì đối soát trước khi thử lại.
+- [x] Kiểm migration, kho cũ, backup/restore và GC. GC giữ mọi blob hoặc phân vùng còn được generation đã giữ lại tham chiếu. Kiểm crash bằng profile riêng với dữ liệu bỏ được, dùng quota hiệu lực để mô phỏng thiếu chỗ.
+- [x] Đặt các ca owner trong `tests/integration/platform_large_revision_windows_test.go`. Chạy trên Windows với material của XL00, dùng `go test -count=1 -v ./tests/integration -run '^TestLarge(PublicationCrashBoundaries|ResumeRechecksPolicy|ReadStaysWithinPageBudget)$'` và kiểm test không skip. Chạy thêm `go test ./internal/store/sqlite/... ./tests/integration`. Ghi biên nhận Linux/WSL2 riêng khi có.
 
 **Qua bước khi** — Hoàn tất ma trận crash và retry, hết đĩa, concurrent reader/writer, thu hồi quyền và rollback. Chuỗi kiểm chứng bảo toàn source, catalog và records. Generation đang xây không lộ qua truy vấn thường. Phải có đường đọc theo page/range qua owner Windows với phép đo cận trên.
+
+**Kiểm tra ban đầu XL03 · 25/11/2026**. Kho staging đã tính manifest theo thứ tự, duyệt từng mục và từ chối danh mục chưa hoàn tất hoặc thiếu mục. Trên bản sao Vittrade, manifest khớp bảng đối chiếu dựng từ dữ liệu Git và kết quả phân loại nguồn. Có 4.182 mục, 4.093 nguồn được phép, 36.497.998 byte nguồn và digest `c7fc900be2ed0a24145d39d9b0e265f6b91e627c9e6fff710ed1a30830c75da5`.
+
+- **Đọc theo đoạn** — Trình đọc Windows giữ handle NTFS chặn ghi và thay tên. Khi niêm phong, tạo cây SHA-256 một lượt. Khi mở kho và truy vấn, VFS chỉ xác thực khối 64 KiB được yêu cầu bằng các nhánh bằng chứng 4 KiB, rồi SQLite mới nhận dữ liệu. Với hai kho 380.928 và 13.381.632 byte, cùng đoạn mẫu đọc qua handle lần lượt 131.072 + 8.192 byte và 262.144 + 32.768 byte, mỗi ca chạm một chunk nguồn. Ca sửa khối nguồn, sửa khối bằng chứng, sai hash công bố và thu hồi quyền đều bị từ chối. Đây là byte đọc qua handle, chưa đo I/O vật lý và RAM đỉnh. [Giao diện VFS SQLite](https://www.sqlite.org/vfs.html)
+- **Đổi con trỏ** — Ca Windows kết thúc tiến trình trước đổi tên giữ con trỏ cũ và thử lại thành công. Kết thúc ngay sau đổi tên thấy con trỏ mới. Ca đổi quyền ngay trước rename và ca dùng con trỏ dự kiến đã cũ đều giữ trạng thái cũ. Test chạy trên thư mục ACL của fixture và dùng callback quyền thử nghiệm.
+- **Bằng chứng** — `xl03-partial-receipt.json` ghi số đo và SHA-256 log. `xl03-native-primitives.log`, `xl03-manifest-green.log`, `xl03-go-test-current.log`, `xl03-vet-current.log`, `xl03-spec-check.log` và `xl03-windows-fixture.log` nằm trong thư mục XL00-c0e00f28. Bộ fixture Windows đóng gói của định dạng hiện hành chạy ca phục hồi và đạt sau 51,97 giây.
+
+**Nghiệm thu owner Windows XL03 · 25/11/2026** — `PASS`. Owner ghi giữ khóa writer của worktree và lease chia sẻ của catalog. Bản ghi dựng và niêm phong xác thực installation, worktree, profile, revision, policy/epoch, binding, incarnation và cấu hình ignore. Đường đọc giữ lease và handle của generation đã chọn, xác thực từng khối SQLite, bỏ qua ảnh index định dạng cũ.
+
+- **Phục hồi** — Kết thúc tiến trình trước/sau ghi lô và trước/sau đổi con trỏ trong fixture owner Windows. Thử lại khôi phục đúng checkpoint hoặc dùng lại generation đã publish. Quota trang SQLite trả `SQLITE_FULL` khi ghi, thế hệ cũ vẫn đọc được và retry thành công khi nới quota. Đây là phép thử quota thật của SQLite trên NTFS.
+- **Quyền và đồng thời** — Writer thứ hai cùng worktree bị khóa, writer ở worktree khác vẫn công bố. Reader đang mở vẫn đọc đúng bản đã ghim trong lúc đổi active. Đổi policy thực qua catalog chặn bản cũ và dựng job mới, phạm vi thứ hai tiếp tục đọc được.
+- **Đọc theo trang và RAM** — Hai kho lần lượt 1.581.056 và 39.497.728 byte. Cùng đoạn nguồn, reader giữ cận đo lần lượt 589.824 + 36.864 và 851.968 + 106.496 byte cho dữ liệu SQLite và cây chứng minh. RSS đỉnh của tiến trình reader là 38.043.648 và 38.440.960 byte. Số đo RAM chưa gồm tiến trình con, I/O chỉ tính hai handle của SQLite và proof. Ca nguồn đổi sau niêm phong bị từ chối. [API đo bộ nhớ Windows](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getprocessmemoryinfo)
+- **Backup, restore và GC** — Backup định dạng hiện hành bảo toàn index và records. Restore xoay incarnation và khiến kho revision dẫn xuất hết hiệu lực, rồi dựng lại đúng revision qua owner. GC hỗ trợ báo cáo, lưu biên nhận thu hồi trước khi xóa job đã hết hiệu lực và kiểm retry. Các job còn có thể đọc hoặc resume được giữ lại. Khôi phục cache dẫn xuất bằng việc dựng lại trên nguồn đã ghim.
+- **Bằng chứng** — `xl03-owner-receipt.json` ghi SHA-256 log. Năm ca owner chạy thật trong `xl03-owner-acceptance.log`, tổng 23,625 giây. `go test -count=1 ./...`, vet và kiểm đặc tả đạt. Fixture đóng gói cũ kèm đủ ca khôi phục đạt sau 67,57 giây trong `xl03-owner-legacy.log`. Linux/WSL2 `NOT_RUN`.
 
 ## XL04 — Tra cứu đúng revision qua giao tiếp thật và nghiệm thu Vittrade
 
@@ -324,4 +338,6 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 | 25/11/2026 | XL01 | DONE | Kiểm kê khớp 4.182 mục. Dart 3.618 đúng hash, 6 bị chính sách nội dung chặn. | XL02. |
 | 25/11/2026 | XL02 | DOING | Bắt đầu kiểm nguồn theo luồng trước khi ghi lô. | Test trước khi nối staging SQLite. |
 | 25/11/2026 | XL02 | DONE | Staging đã kiểm trên bản sao Vittrade. 4.182 mục, tiếp tục ở lô 12, offset mẫu 607. | XL03. |
-| 25/11/2026 | XL03 | DOING | Bắt đầu kiểm đường đọc theo range và khóa công bố có xác thực. | Nối owner Windows và kiểm phục hồi. |
+| 25/11/2026 | XL03 | DOING | Manifest Vittrade khớp oracle. Đã kiểm đọc theo block, thu hồi quyền trước đổi tên và kết thúc tiến trình hai phía của lần đổi con trỏ. | Nối owner Windows và kiểm chuỗi phục hồi. |
+| 25/11/2026 | XL03 | DONE | Năm ca owner Windows đạt, gồm crash/retry, quota, đổi policy, cận đọc và backup/restore/GC. | XL04. |
+| 25/11/2026 | XL04 | DOING | Bắt đầu với cờ CLI và kiểm nguồn Git đã ghim. | Nối owner với CLI/MCP/Explorer. |

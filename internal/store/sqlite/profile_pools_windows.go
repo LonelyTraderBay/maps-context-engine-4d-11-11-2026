@@ -71,7 +71,11 @@ func CheckWindowsScopedPools(ctx context.Context, installation, worktree, profil
 // OpenWindowsScopedPools is restricted to the protected profile's controller
 // and authenticates both configured AppContainer role processes. The staged
 // SQLite images stay read-only and each must match its current WAL head.
-func OpenWindowsScopedPools(ctx context.Context, installation, worktree, profile string) (_ *WindowsScopedPools, resultErr error) {
+func OpenWindowsScopedPools(ctx context.Context, installation, worktree, profile string) (*WindowsScopedPools, error) {
+	return openWindowsScopedPools(ctx, installation, worktree, profile, true)
+}
+
+func openWindowsScopedPools(ctx context.Context, installation, worktree, profile string, includeLegacy bool) (_ *WindowsScopedPools, resultErr error) {
 	if ctx == nil || !validWindowsPreparationRoot(installation) || !model.ValidUUID(worktree) || !model.ValidDigest(profile) {
 		return nil, ErrProfileInput
 	}
@@ -193,28 +197,30 @@ func OpenWindowsScopedPools(ctx context.Context, installation, worktree, profile
 		}
 		return nil
 	})
-	indexDB, err := p.openWorktreePool(ctx, slot, "index", marker.IndexIncarnation, worktreeLease)
-	if err != nil {
-		return nil, err
-	}
-	p.Index, err = index.OpenAuthenticatedImage(ctx, indexDB, worktree, worktreeLease)
-	if err != nil {
-		return nil, err
-	}
-	recordsDB, err := p.openWorktreePool(ctx, slot, "records", marker.RecordsIncarnation, worktreeLease)
-	if err != nil {
-		return nil, err
-	}
-	p.Records, err = records.OpenAuthenticatedImage(ctx, recordsDB, worktree, worktreeLease)
-	if err != nil {
-		return nil, err
+	if includeLegacy {
+		indexDB, err := p.openWorktreePool(ctx, slot, "index", marker.IndexIncarnation, worktreeLease)
+		if err != nil {
+			return nil, err
+		}
+		p.Index, err = index.OpenAuthenticatedImage(ctx, indexDB, worktree, worktreeLease)
+		if err != nil {
+			return nil, err
+		}
+		recordsDB, err := p.openWorktreePool(ctx, slot, "records", marker.RecordsIncarnation, worktreeLease)
+		if err != nil {
+			return nil, err
+		}
+		p.Records, err = records.OpenAuthenticatedImage(ctx, recordsDB, worktree, worktreeLease)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := p.Check(ctx); err != nil {
 		return nil, err
 	}
 	p.Summary = WindowsScopedPoolsCheck{ProtectedWorktreeSummary: marker.ProtectedWorktreeSummary,
 		InstallationID: manifest.ProfileID, Stage: manifest.Stage, ProfileID: profile,
-		CatalogIncarnation: binding.CatalogIncarnation, WALHeadsVerified: true}
+		CatalogIncarnation: binding.CatalogIncarnation, WALHeadsVerified: includeLegacy}
 	return p, nil
 }
 

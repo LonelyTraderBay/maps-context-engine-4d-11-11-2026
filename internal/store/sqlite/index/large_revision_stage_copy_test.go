@@ -3,9 +3,11 @@ package index
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,7 +98,12 @@ func TestLargeStageMatchesVittradeCopy(t *testing.T) {
 		payload += len(part.Data)
 	}
 
-	var entryID, admitted, dartAdmitted, dartBlocked int64
+	manifestOracle := sha256.New()
+	encode := json.NewEncoder(manifestOracle)
+	if err := encode.Encode([]any{1, scope}); err != nil {
+		t.Fatal(err)
+	}
+	var entryID, admitted, dartAdmitted, dartBlocked, admittedBytes int64
 	var counts = map[string]int64{}
 	for scan.Scan() {
 		var record struct {
@@ -136,6 +143,9 @@ func TestLargeStageMatchesVittradeCopy(t *testing.T) {
 			if blob.Bytes != nil || blob.SHA256 != "" {
 				t.Fatalf("rejected entry %d retained source", entryID)
 			}
+			if err := encode.Encode([]any{entryID, item.Path, item.FileSize, "", item.Exclusion}); err != nil {
+				t.Fatal(err)
+			}
 			counts[item.Exclusion]++
 			if dart {
 				dartBlocked++
@@ -147,6 +157,10 @@ func TestLargeStageMatchesVittradeCopy(t *testing.T) {
 		if blob.SHA256 != record.SHA256 || int64(len(blob.Bytes)) != record.Size {
 			t.Fatalf("source identity differs for entry %d", entryID)
 		}
+		if err := encode.Encode([]any{entryID, record.Path, record.Size, record.SHA256, ""}); err != nil {
+			t.Fatal(err)
+		}
+		admittedBytes += record.Size
 		admitted++
 		if dart {
 			dartAdmitted++
@@ -170,6 +184,15 @@ func TestLargeStageMatchesVittradeCopy(t *testing.T) {
 	if err != nil || !result.Complete || result.CompletedFiles != 4182 || entryID != 4182 || dartAdmitted != 3618 || dartBlocked != 6 {
 		t.Fatalf("unexpected checkpoint %+v, Dart admitted %d, Dart excluded %d, error %v", result, dartAdmitted, dartBlocked, err)
 	}
+
+	manifest, err := stage.Manifest(ctx)
+	expected := RevisionManifest{Digest: fmt.Sprintf("%x", manifestOracle.Sum(nil)), Entries: entryID,
+		SourceFiles: admitted, SourceBytes: admittedBytes}
+	if err != nil || manifest != expected {
+		t.Fatalf("manifest differs from the source oracle: got %+v, want %+v, error %v", manifest, expected, err)
+	}
+	t.Logf("manifest: entries=%d source-files=%d source-bytes=%d digest=%s",
+		manifest.Entries, manifest.SourceFiles, manifest.SourceBytes, manifest.Digest)
 
 	var fileCount, storedSources, excludedBytesReturned int64
 	err = db.QueryRowContext(ctx, `

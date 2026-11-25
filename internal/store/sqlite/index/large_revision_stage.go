@@ -25,6 +25,7 @@ const (
 const revisionStageSchema = `
 CREATE TABLE revision_stage_state (
 	singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+	schema_version INTEGER NOT NULL CHECK(schema_version=1),
 	binding TEXT NOT NULL CHECK(length(binding)=64),
 	batches INTEGER NOT NULL,
 	completed_files INTEGER NOT NULL,
@@ -49,6 +50,7 @@ CREATE TABLE revision_stage_chunks (
 	entry INTEGER NOT NULL REFERENCES revision_stage_files(entry),
 	offset INTEGER NOT NULL,
 	body BLOB NOT NULL,
+	sha256 TEXT NOT NULL CHECK(length(sha256)=64),
 	PRIMARY KEY(entry, offset)
 ) STRICT;
 CREATE VIRTUAL TABLE revision_stage_fts USING fts5(entry UNINDEXED, body, tokenize='unicode61');
@@ -59,6 +61,7 @@ CREATE VIRTUAL TABLE revision_stage_fts USING fts5(entry UNINDEXED, body, tokeni
 type RevisionStage struct {
 	db        *sql.DB
 	binding   string
+	sealed    bool
 	authorize func(context.Context, string) error
 }
 
@@ -113,7 +116,7 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 			if _, err := tx.ExecContext(ctx, revisionStageSchema); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_state VALUES(1, ?, 0, 0, 0, 0)", binding)
+			_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_state VALUES(1, 1, ?, 0, 0, 0, 0)", binding)
 			return err
 		}
 		_, err := s.readCheckpoint(ctx, tx)
@@ -121,6 +124,23 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 	})
 	if err != nil {
 		return nil, err
+	}
+	return s, nil
+}
+
+// OpenSealedRevisionStage borrows an authenticated read-only pool of a
+// completed, checkpointed revision database. It never initializes a file.
+func OpenSealedRevisionStage(ctx context.Context, db *sql.DB, binding string, authorize func(context.Context, string) error) (*RevisionStage, error) {
+	if ctx == nil || authorize == nil || !withinPoolLimit(db, 1) || !model.ValidDigest(binding) {
+		return nil, ErrInvalidStore
+	}
+	s := &RevisionStage{db: db, binding: binding, authorize: authorize, sealed: true}
+	state, err := s.Checkpoint(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !state.Complete {
+		return nil, ErrRevisionStageConflict
 	}
 	return s, nil
 }
@@ -138,13 +158,14 @@ func (s *RevisionStage) Checkpoint(ctx context.Context) (RevisionStageCheckpoint
 func (s *RevisionStage) readCheckpoint(ctx context.Context, tx *sql.Tx) (RevisionStageCheckpoint, error) {
 	var got RevisionStageCheckpoint
 	var binding string
+	var version int
 	err := tx.QueryRowContext(ctx, `
-SELECT binding,batches,completed_files,next_offset,complete FROM revision_stage_state WHERE singleton=1`).Scan(
-		&binding, &got.Batches, &got.CompletedFiles, &got.NextOffset, &got.Complete)
+SELECT schema_version,binding,batches,completed_files,next_offset,complete FROM revision_stage_state WHERE singleton=1`).Scan(
+		&version, &binding, &got.Batches, &got.CompletedFiles, &got.NextOffset, &got.Complete)
 	if err != nil {
 		return RevisionStageCheckpoint{}, err
 	}
-	if binding != s.binding || got.Batches < 0 || got.CompletedFiles < 0 || got.NextOffset < 0 || got.Complete && got.NextOffset != 0 {
+	if version != 1 || binding != s.binding || got.Batches < 0 || got.CompletedFiles < 0 || got.NextOffset < 0 || got.Complete && got.NextOffset != 0 {
 		return RevisionStageCheckpoint{}, ErrRevisionStageConflict
 	}
 	return got, nil
@@ -153,6 +174,9 @@ SELECT binding,batches,completed_files,next_offset,complete FROM revision_stage_
 // CommitBatch advances the checkpoint in the same transaction as source
 // ranges. A replay is accepted only for the identical batch digest.
 func (s *RevisionStage) CommitBatch(ctx context.Context, batch RevisionStageBatch) error {
+	if s == nil || s.sealed {
+		return ErrInvalidStore
+	}
 	digest, err := revisionBatchDigest(batch)
 	if err != nil {
 		return err
@@ -231,7 +255,9 @@ func (s *RevisionStage) stagePart(ctx context.Context, tx *sql.Tx, state *Revisi
 		}
 	}
 	if len(part.Data) != 0 {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_chunks VALUES(?,?,?)", part.Entry, part.Offset, part.Data); err != nil {
+		hash := sha256.Sum256(part.Data)
+		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_chunks VALUES(?,?,?,?)",
+			part.Entry, part.Offset, part.Data, hex.EncodeToString(hash[:])); err != nil {
 			return err
 		}
 		if err := stageRevisionText(ctx, tx, part); err != nil {
@@ -305,19 +331,19 @@ func (s *RevisionStage) transaction(ctx context.Context, run func(*sql.Tx) error
 	if err := s.authorize(ctx, ""); err != nil {
 		return err
 	}
-	conn, err := borrowConfigured(ctx, s.db, false)
+	conn, err := borrowConfigured(ctx, s.db, s.sealed)
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = errors.Join(resultErr, conn.Close()) }()
+	defer func() { resultErr = errors.Join(resultErr, releaseConfigured(ctx, conn, s.sealed)) }()
 	var journal string
 	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil {
 		return err
 	}
-	if journal != "wal" {
+	if s.sealed && journal != "delete" || !s.sealed && journal != "wal" {
 		return ErrInvalidStore
 	}
-	tx, err := conn.BeginTx(ctx, nil)
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: s.sealed})
 	if err != nil {
 		return err
 	}
