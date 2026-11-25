@@ -1,0 +1,332 @@
+package index
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
+)
+
+var ErrRevisionStageConflict = errors.New("revision staging identity or checkpoint conflicts")
+
+const (
+	maxRevisionBatchParts = 256
+	maxRevisionBatchBytes = 16 << 20
+	maxRevisionChunkBytes = 1 << 20
+)
+
+const revisionStageSchema = `
+CREATE TABLE revision_stage_state (
+	singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+	binding TEXT NOT NULL CHECK(length(binding)=64),
+	batches INTEGER NOT NULL,
+	completed_files INTEGER NOT NULL,
+	next_offset INTEGER NOT NULL,
+	complete INTEGER NOT NULL CHECK(complete IN (0,1))
+) STRICT;
+CREATE TABLE revision_stage_batches (
+	number INTEGER PRIMARY KEY,
+	digest TEXT NOT NULL CHECK(length(digest)=64)
+) STRICT;
+CREATE TABLE revision_stage_files (
+	entry INTEGER PRIMARY KEY,
+	path TEXT UNIQUE,
+	path_key TEXT UNIQUE,
+	byte_length INTEGER NOT NULL,
+	hash TEXT CHECK(length(hash)=64),
+	exclusion TEXT,
+	CHECK((exclusion IS NULL AND hash IS NOT NULL AND path IS NOT NULL) OR
+	      (exclusion IS NOT NULL AND hash IS NULL))
+) STRICT;
+CREATE TABLE revision_stage_chunks (
+	entry INTEGER NOT NULL REFERENCES revision_stage_files(entry),
+	offset INTEGER NOT NULL,
+	body BLOB NOT NULL,
+	PRIMARY KEY(entry, offset)
+) STRICT;
+CREATE VIRTUAL TABLE revision_stage_fts USING fts5(entry UNINDEXED, body, tokenize='unicode61');
+`
+
+// RevisionStage borrows a single writer from the owner of a private staging
+// database. It does not open paths, publish data, or grant read access.
+type RevisionStage struct {
+	db        *sql.DB
+	binding   string
+	authorize func(context.Context, string) error
+}
+
+type RevisionStageCheckpoint struct {
+	Batches        int64
+	CompletedFiles int64
+	NextOffset     int64
+	Complete       bool
+}
+
+// RevisionStagePart describes a range of an authorized, prevalidated file.
+// The caller verifies the complete blob against its Git identity and policy
+// before staging its first range, and binds all parts to that capture.
+type RevisionStagePart struct {
+	Entry      int64
+	Path       string
+	FileSize   int64
+	FileSHA256 string
+	Offset     int64
+	Data       []byte
+	Exclusion  string
+}
+
+type RevisionStageBatch struct {
+	Number   int64
+	Parts    []RevisionStagePart
+	Complete bool
+}
+
+// OpenRevisionStage creates a journal only in an empty database. The binding
+// digest belongs to the caller's worktree, revision and policy identity.
+func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authorize func(context.Context, string) error) (*RevisionStage, error) {
+	if ctx == nil || authorize == nil || !withinPoolLimit(db, 1) || !model.ValidDigest(binding) {
+		return nil, ErrInvalidStore
+	}
+	if err := authorize(ctx, ""); err != nil {
+		return nil, err
+	}
+	s := &RevisionStage{db: db, binding: binding, authorize: authorize}
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var exists, objectCount int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name='revision_stage_state' AND type='table'").Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objectCount); err != nil {
+				return err
+			}
+			if objectCount != 0 {
+				return ErrRevisionStageConflict
+			}
+			if _, err := tx.ExecContext(ctx, revisionStageSchema); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_state VALUES(1, ?, 0, 0, 0, 0)", binding)
+			return err
+		}
+		_, err := s.readCheckpoint(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *RevisionStage) Checkpoint(ctx context.Context) (RevisionStageCheckpoint, error) {
+	var state RevisionStageCheckpoint
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		state, err = s.readCheckpoint(ctx, tx)
+		return err
+	})
+	return state, err
+}
+
+func (s *RevisionStage) readCheckpoint(ctx context.Context, tx *sql.Tx) (RevisionStageCheckpoint, error) {
+	var got RevisionStageCheckpoint
+	var binding string
+	err := tx.QueryRowContext(ctx, `
+SELECT binding,batches,completed_files,next_offset,complete FROM revision_stage_state WHERE singleton=1`).Scan(
+		&binding, &got.Batches, &got.CompletedFiles, &got.NextOffset, &got.Complete)
+	if err != nil {
+		return RevisionStageCheckpoint{}, err
+	}
+	if binding != s.binding || got.Batches < 0 || got.CompletedFiles < 0 || got.NextOffset < 0 || got.Complete && got.NextOffset != 0 {
+		return RevisionStageCheckpoint{}, ErrRevisionStageConflict
+	}
+	return got, nil
+}
+
+// CommitBatch advances the checkpoint in the same transaction as source
+// ranges. A replay is accepted only for the identical batch digest.
+func (s *RevisionStage) CommitBatch(ctx context.Context, batch RevisionStageBatch) error {
+	digest, err := revisionBatchDigest(batch)
+	if err != nil {
+		return err
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		state, err := s.readCheckpoint(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if batch.Number <= state.Batches {
+			var observed string
+			if err := tx.QueryRowContext(ctx, "SELECT digest FROM revision_stage_batches WHERE number=?", batch.Number).Scan(&observed); err != nil {
+				return err
+			}
+			if observed != digest {
+				return ErrRevisionStageConflict
+			}
+			return nil
+		}
+		if state.Complete || batch.Number-1 != state.Batches {
+			return ErrRevisionStageConflict
+		}
+		for _, part := range batch.Parts {
+			if err := s.stagePart(ctx, tx, &state, part); err != nil {
+				return err
+			}
+		}
+		if batch.Complete && state.NextOffset != 0 {
+			return ErrRevisionStageConflict
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_batches VALUES(?,?)", batch.Number, digest); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+UPDATE revision_stage_state SET batches=?,completed_files=?,next_offset=?,complete=? WHERE singleton=1`,
+			batch.Number, state.CompletedFiles, state.NextOffset, batch.Complete)
+		return err
+	})
+}
+
+func (s *RevisionStage) stagePart(ctx context.Context, tx *sql.Tx, state *RevisionStageCheckpoint, part RevisionStagePart) error {
+	if part.Entry-1 != state.CompletedFiles || part.Offset != state.NextOffset {
+		return ErrRevisionStageConflict
+	}
+	if err := s.authorize(ctx, part.Path); err != nil {
+		return err
+	}
+	if part.Exclusion != "" {
+		var path, key any
+		if part.Path != "" {
+			path, key = part.Path, strings.ToUpper(part.Path)
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_files VALUES(?,?,?,?,NULL,?)",
+			part.Entry, path, key, part.FileSize, part.Exclusion)
+		if err != nil {
+			return err
+		}
+		state.CompletedFiles++
+		return nil
+	}
+	if part.Offset == 0 {
+		_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_files VALUES(?,?,?,?,?,NULL)",
+			part.Entry, part.Path, strings.ToUpper(part.Path), part.FileSize, part.FileSHA256)
+		if err != nil {
+			return err
+		}
+	} else {
+		var path, hash string
+		var size int64
+		err := tx.QueryRowContext(ctx, "SELECT path,byte_length,hash FROM revision_stage_files WHERE entry=?", part.Entry).Scan(&path, &size, &hash)
+		if err != nil {
+			return err
+		}
+		if path != part.Path || hash != part.FileSHA256 || size != part.FileSize {
+			return ErrRevisionStageConflict
+		}
+	}
+	if len(part.Data) != 0 {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_chunks VALUES(?,?,?)", part.Entry, part.Offset, part.Data); err != nil {
+			return err
+		}
+		if err := stageRevisionText(ctx, tx, part); err != nil {
+			return err
+		}
+	}
+	state.NextOffset += int64(len(part.Data))
+	if state.NextOffset == part.FileSize {
+		if err := verifyRevisionStageFile(ctx, tx, part); err != nil {
+			return err
+		}
+		state.NextOffset = 0
+		state.CompletedFiles++
+	}
+	return nil
+}
+
+func revisionBatchDigest(batch RevisionStageBatch) (string, error) {
+	if batch.Number < 1 || batch.Number == math.MaxInt64 || len(batch.Parts) > maxRevisionBatchParts || len(batch.Parts) == 0 && !batch.Complete {
+		return "", ErrInvalidStore
+	}
+	digest := sha256.New()
+	encoder := json.NewEncoder(digest)
+	if err := encoder.Encode(batch.Complete); err != nil {
+		return "", err
+	}
+	bytes := 0
+	for _, part := range batch.Parts {
+		if err := validateRevisionStagePart(part); err != nil {
+			return "", err
+		}
+		if len(part.Data) > maxRevisionChunkBytes || len(part.Data)+len(part.Path) > maxRevisionBatchBytes-bytes {
+			return "", ErrCaptureLimit
+		}
+		bytes += len(part.Data) + len(part.Path)
+		if err := encoder.Encode(part); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func validateRevisionStagePart(part RevisionStagePart) error {
+	if part.Entry < 1 || part.FileSize < 0 || part.Offset < 0 || part.Offset > part.FileSize || int64(len(part.Data)) > part.FileSize-part.Offset {
+		return ErrInvalidStore
+	}
+	if part.Exclusion == "" {
+		if !model.ValidDigest(part.FileSHA256) || part.FileSize != 0 && len(part.Data) == 0 {
+			return ErrInvalidStore
+		}
+		return policy.CheckPath(part.Path)
+	}
+	if part.Offset != 0 || len(part.Data) != 0 || part.FileSHA256 != "" {
+		return ErrInvalidStore
+	}
+	switch part.Exclusion {
+	case "path_policy":
+		if part.Path == "" && part.FileSize == 0 {
+			return nil
+		}
+	case "content_policy", "binary", "unsupported", "missing":
+		return policy.CheckPath(part.Path)
+	}
+	return ErrInvalidStore
+}
+
+func (s *RevisionStage) transaction(ctx context.Context, run func(*sql.Tx) error) (resultErr error) {
+	if s == nil || ctx == nil || s.authorize == nil || !withinPoolLimit(s.db, 1) {
+		return ErrInvalidStore
+	}
+	if err := s.authorize(ctx, ""); err != nil {
+		return err
+	}
+	conn, err := borrowConfigured(ctx, s.db, false)
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, conn.Close()) }()
+	var journal string
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil {
+		return err
+	}
+	if journal != "wal" {
+		return ErrInvalidStore
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	if err := s.authorize(ctx, ""); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

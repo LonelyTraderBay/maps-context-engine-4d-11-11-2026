@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **2/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **3/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -18,8 +18,8 @@
 |---:|---|---|---|---|---|
 | 1 | XL00 | Đo baseline và xác lập ngân sách | — | DONE | Biên nhận XL00-c0e00f28 ở dưới |
 | 2 | XL01 | Kiểm kê theo revision và kiểm chứng byte nguồn | XL00 | DONE | Biên nhận XL01 trong mục bên dưới |
-| 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DOING | — |
-| 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | TODO | — |
+| 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DONE | Biên nhận XL02 trong mục bên dưới |
+| 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DOING | — |
 | 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | TODO | — |
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | TODO | — |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | TODO | — |
@@ -181,13 +181,19 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 
 **Đầu ra cho XL03** — Mỗi lô staging bền vững có khóa gồm job, baseline và thứ tự lô. Biên nhận gồm thông tin nhóm đường dẫn, hash, số byte, trạng thái ghi và điểm tiếp tục. Ghi dữ liệu và cập nhật tiến độ trong cùng giao dịch của kho sở hữu lô.
 
-- [ ] Thêm `TestLargeBatchResumesWithoutDuplicateRows` với 3 lô, ngắt giữa lô 2, mở lại và chạy hai lần. Kiểm đủ danh mục, nội dung và hàng tìm kiếm, không tạo bản trùng.
-- [ ] Thêm `TestLargeSearchCrossesChunkBoundary`. Dùng từ khóa và cụm từ cắt qua biên, ký tự UTF-8 nhiều byte, CRLF, dòng cuối không có newline và tệp vượt trần mỗi tài liệu. Kỳ vọng tìm đúng byte range từ oracle và mở đúng đoạn nguồn gốc.
-- [ ] Nối staging nguồn và FTS theo ngân sách lô. Ghi khóa lô duy nhất và từ chối ghi lại cùng khóa với digest khác. Tái sử dụng dữ liệu theo hash trong phạm vi worktree và policy. Cho phép một tệp hợp lệ đi qua nhiều lô và kiểm chứng dải byte bao phủ đủ. Với cụm từ qua biên, đưa đủ ứng viên vào bước xác minh trên byte nguồn và loại trùng theo đường dẫn/dải byte. Giữ cụm từ/offset đúng với chế độ tìm kiếm được công bố.
-- [ ] Khi thiếu tài nguyên có thể phục hồi, giữ lô đã commit và báo lý do cùng tiến độ. Khi revision, policy, cấu hình hoặc phiên bản schema không còn khớp, yêu cầu job mới hoặc xử lý khôi phục đã định nghĩa.
-- [ ] Đặt hai test trong `internal/store/sqlite/index/large_revision_stage_test.go` và chạy `go test -count=1 -v ./internal/store/sqlite/index -run '^TestLarge(BatchResumesWithoutDuplicateRows|SearchCrossesChunkBoundary)$'`. Chạy thêm `go test ./internal/store/sqlite/index ./internal/compose` và một fixture có **tổng nguồn vượt 1 MiB** với giới hạn lô thấp hơn tổng nguồn. Dùng một tệp hợp lệ vượt trần tài liệu FTS hiện tại để đo đường lưu và mở lại theo đoạn.
+- [x] Thêm `TestLargeBatchResumesWithoutDuplicateRows` với 3 lô, ngắt giữa lô 2, mở lại và chạy hai lần. Kiểm đủ danh mục, nội dung và hàng tìm kiếm, không tạo bản trùng.
+- [x] Thêm `TestLargeSearchCrossesChunkBoundary`. Dùng từ khóa và cụm từ cắt qua biên, ký tự UTF-8 nhiều byte, CRLF, dòng cuối không có newline và tệp vượt trần mỗi tài liệu. Kỳ vọng tìm đúng byte range từ oracle và mở đúng đoạn nguồn gốc.
+- [x] Nối staging nguồn và FTS theo ngân sách lô. Ghi khóa lô duy nhất và từ chối ghi lại cùng khóa với digest khác. Tái sử dụng dữ liệu theo hash trong phạm vi worktree và policy. Cho phép một tệp hợp lệ đi qua nhiều lô và kiểm chứng dải byte bao phủ đủ. Với cụm từ qua biên, đưa đủ ứng viên vào bước xác minh trên byte nguồn và loại trùng theo đường dẫn/dải byte. Giữ cụm từ/offset đúng với chế độ tìm kiếm được công bố.
+- [x] Khi thiếu tài nguyên có thể phục hồi, giữ lô đã commit và báo lý do cùng tiến độ. Khi revision, policy, cấu hình hoặc phiên bản schema không còn khớp, yêu cầu job mới hoặc xử lý khôi phục đã định nghĩa.
+- [x] Đặt hai test trong `internal/store/sqlite/index/large_revision_stage_test.go` và chạy `go test -count=1 -v ./internal/store/sqlite/index -run '^TestLarge(BatchResumesWithoutDuplicateRows|SearchCrossesChunkBoundary)$'`. Chạy thêm `go test ./internal/store/sqlite/index ./internal/compose` và một fixture có **tổng nguồn vượt 1 MiB** với giới hạn lô thấp hơn tổng nguồn. Dùng một tệp hợp lệ vượt trần tài liệu FTS hiện tại để đo đường lưu và mở lại theo đoạn.
 
 **Qua bước khi** — Tất cả lô hoàn tất, toàn bộ byte của fixture được đối chiếu, thử ngắt rồi tiếp tục cho cùng tập hàng và kết quả như một lần chạy liền mạch.
+
+**Kết quả XL02** — `PASS` ở kho staging SQLite WAL. Một giao dịch ghi range nguồn, FTS, biên nhận và vị trí tiếp tục. Đã kiểm lỗi giữa lô, rollback, mở lại, replay giống và replay khác. Luồng kiểm chính sách khớp chế độ toàn tệp ở các ca UTF-8, CRLF và chỉ báo nội dung cắt qua biên. Ca nguồn đơn vượt 8 MiB tìm chính xác cụm từ vắt qua hai đoạn và phần cuối không có newline.
+
+**Kiểm trên bản sao Vittrade** — Mở lại sau lô 12, nộp lại lô đó và hoàn thành 4.182 mục. Kho có 4.093 nguồn được phép, 83 mục nhị phân và 6 mục chính sách nội dung. Có 3.618/3.624 Dart được lưu khớp hash. Tìm `void main() {` trong `flutter_app/lib/main.dart` trả offset 607 như oracle. Kho thử nằm trong thư mục tạm của test. Chưa trỏ con trỏ công bố của Maps vào kho đó.
+
+**Bằng chứng** — `xl02-receipt.json`, `xl02-policy-red.log`, `xl02-policy-green.log`, `xl02-stage-red.log`, `xl02-search-red.log`, `xl02-stage-search-green.log`, `xl02-stage-vittrade.log` và `xl02-go-test.log` trong thư mục XL00-c0e00f28. `go test -count=1 ./...`, vet hai package thay đổi và `spec_check` đều đạt.
 
 ## XL03 — Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất
 
@@ -317,3 +323,5 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 | 25/11/2026 | XL01 | DOING | Bắt đầu kiểm kê và đọc byte theo commit. | Viết test tái hiện thiếu đường đọc revision. |
 | 25/11/2026 | XL01 | DONE | Kiểm kê khớp 4.182 mục. Dart 3.618 đúng hash, 6 bị chính sách nội dung chặn. | XL02. |
 | 25/11/2026 | XL02 | DOING | Bắt đầu kiểm nguồn theo luồng trước khi ghi lô. | Test trước khi nối staging SQLite. |
+| 25/11/2026 | XL02 | DONE | Staging đã kiểm trên bản sao Vittrade. 4.182 mục, tiếp tục ở lô 12, offset mẫu 607. | XL03. |
+| 25/11/2026 | XL03 | DOING | Bắt đầu kiểm đường đọc theo range và khóa công bố có xác thực. | Nối owner Windows và kiểm phục hồi. |
