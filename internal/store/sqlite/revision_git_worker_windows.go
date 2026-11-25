@@ -28,6 +28,7 @@ type WindowsRevisionGit struct {
 	FinishTree  func() error
 	Proof       io.ReadWriteSeeker
 	ShadowBytes int64
+	Parents     []string
 }
 
 func (o windowsStoreMaintenance) withWindowsRevisionGit(ctx context.Context, policy model.PolicyConfig, common *paths.Root,
@@ -48,7 +49,8 @@ func (o windowsStoreMaintenance) withWindowsRevisionGit(ctx context.Context, pol
 		start := func(args ...string) (*windowsRevisionGitChild, error) {
 			return startWindowsRevisionGitChild(ctx, git, root, sid, o.profile.ControllerSID, args)
 		}
-		if err := verifyWindowsRevisionCommit(start, revision); err != nil {
+		parents, err := verifyWindowsRevisionCommit(start, revision)
+		if err != nil {
 			return err
 		}
 		tree, err := start("ls-tree", "--full-tree", "-rlz", revision)
@@ -63,7 +65,7 @@ func (o windowsStoreMaintenance) withWindowsRevisionGit(ctx context.Context, pol
 		}
 		defer func() { resultErr = errors.Join(resultErr, objects.close()) }()
 		blobs := inventory.NewRevisionBlobBatch(objects.stdin, objects.stdout)
-		err = use(WindowsRevisionGit{tree.stdout, blobs.Open, tree.finish, proof, copied})
+		err = use(WindowsRevisionGit{Tree: tree.stdout, OpenObject: blobs.Open, FinishTree: tree.finish, Proof: proof, ShadowBytes: copied, Parents: parents})
 		if err != nil {
 			return err
 		}
@@ -228,7 +230,7 @@ func (p *windowsRevisionGitChild) close() error {
 	return errors.Join(err, p.job.Close())
 }
 
-func verifyWindowsRevisionCommit(start func(...string) (*windowsRevisionGitChild, error), revision string) error {
+func verifyWindowsRevisionCommit(start func(...string) (*windowsRevisionGitChild, error), revision string) ([]string, error) {
 	small := func(option string) (string, error) {
 		child, err := start("cat-file", option, revision)
 		if err != nil {
@@ -240,26 +242,48 @@ func verifyWindowsRevisionCommit(start func(...string) (*windowsRevisionGitChild
 	}
 	kind, err := small("-t")
 	if err != nil || kind != "commit\n" {
-		return errors.Join(inventory.ErrRevisionObjectMissing, err)
+		return nil, errors.Join(inventory.ErrRevisionObjectMissing, err)
 	}
 	declared, err := small("-s")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	size, err := strconv.ParseInt(strings.TrimSuffix(declared, "\n"), 10, 64)
 	if err != nil || size <= 0 || size == math.MaxInt64 {
-		return ErrGitObjectAuthority
+		return nil, ErrGitObjectAuthority
 	}
 	input, err := start("cat-file", "commit", revision)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_ = input.stdin.Close()
 	hash := sha1.New()
 	_, _ = fmt.Fprintf(hash, "commit %d\x00", size)
-	num, readErr := io.Copy(hash, io.LimitReader(input.stdout, size+1))
+	prefix := make(gitCommitPrefix, 0, 64<<10)
+	num, readErr := io.Copy(io.MultiWriter(hash, &prefix), io.LimitReader(input.stdout, size+1))
 	if num != size || fmt.Sprintf("%x", hash.Sum(nil)) != revision {
-		return errors.Join(ErrGitObjectAuthority, readErr, input.close())
+		return nil, errors.Join(ErrGitObjectAuthority, readErr, input.close())
 	}
-	return errors.Join(readErr, input.finish(), input.close())
+	if err := errors.Join(readErr, input.finish(), input.close()); err != nil {
+		return nil, err
+	}
+	header, _, complete := strings.Cut(string(prefix), "\n\n")
+	if !complete {
+		return nil, nil
+	} // Keep big or unusual Git headers on the cold path.
+	var parents []string
+	for _, line := range strings.Split(header, "\n") {
+		if oid, found := strings.CutPrefix(line, "parent "); found && validWindowsRevisionOID(oid) {
+			parents = append(parents, oid)
+		}
+	}
+	return parents, nil
+}
+
+type gitCommitPrefix []byte
+
+func (p *gitCommitPrefix) Write(raw []byte) (int, error) {
+	keep := min(cap(*p)-len(*p), len(raw))
+	*p = append(*p, raw[:keep]...)
+	return len(raw), nil
 }

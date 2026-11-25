@@ -21,6 +21,8 @@ type RevisionIndexProgress struct {
 	JobID, Revision, Phase, GenerationID        string
 	InventoryComplete                           bool
 	EnumeratedFiles, IndexedFiles, IndexedBytes int64
+	GitShadowBytes, GitTreeBytes                int64
+	BlobReads, BlobBytes                        int64
 }
 
 type RunRevisionIndex func(context.Context, RevisionIndexRequest, func(RevisionIndexProgress) error) error
@@ -46,7 +48,8 @@ func runRevisionIndex(ctx context.Context, args []string, config string, stderr 
 	published := false
 	progress := func(value RevisionIndexProgress) error {
 		if published || !model.ValidDigest(value.JobID) || value.Revision != oid ||
-			value.IndexedFiles < 0 || value.EnumeratedFiles < value.IndexedFiles || value.IndexedBytes < 0 {
+			value.IndexedFiles < 0 || value.EnumeratedFiles < value.IndexedFiles || value.IndexedBytes < 0 ||
+			value.GitShadowBytes < 0 || value.GitTreeBytes < 0 || value.BlobReads < 0 || value.BlobBytes < 0 {
 			return errors.New("invalid revision index progress")
 		}
 		switch value.Phase {
@@ -69,8 +72,9 @@ func runRevisionIndex(ctx context.Context, args []string, config string, stderr 
 		if value.Phase == "published" {
 			extra = " generation=" + value.GenerationID + ", text indexed, semantic unavailable"
 		}
-		_, err := fmt.Fprintf(stderr, "mce4d: revision=%s job=%s phase=%s enumerated=%d indexed=%d bytes=%d inventory_remaining=%s%s\n",
-			value.Revision, value.JobID, value.Phase, value.EnumeratedFiles, value.IndexedFiles, value.IndexedBytes, remaining, extra)
+		_, err := fmt.Fprintf(stderr, "mce4d: revision=%s job=%s phase=%s enumerated=%d indexed=%d bytes=%d inventory_remaining=%s git_shadow_bytes=%d git_tree_bytes=%d blob_reads=%d blob_bytes=%d%s\n",
+			value.Revision, value.JobID, value.Phase, value.EnumeratedFiles, value.IndexedFiles, value.IndexedBytes, remaining,
+			value.GitShadowBytes, value.GitTreeBytes, value.BlobReads, value.BlobBytes, extra)
 		published = err == nil && value.Phase == "published"
 		return err
 	}

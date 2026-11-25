@@ -60,6 +60,23 @@ SELECT entry,byte_length,hash FROM revision_stage_files WHERE path=? AND exclusi
 		if fileEntry < 1 || fileEntry > checkpoint.CompletedFiles || fileHash != request.FileSHA256 || request.End > fileSize {
 			return ErrRevisionStageConflict
 		}
+		origin, err := s.sourceOrigin(ctx, tx, fileEntry)
+		if err != nil {
+			return err
+		}
+		if origin != nil {
+			err := s.withSourceOrigin(ctx, *origin, func(base *RevisionStage) error {
+				from := request
+				from.Path = origin.Path
+				var err error
+				result, err = base.ReadSourceRange(ctx, from)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			return s.authorize(ctx, request.Path)
+		}
 		if request.Start < request.End {
 			if err := readRevisionSourceChunks(ctx, tx, fileEntry, fileSize, request, &result); err != nil {
 				return err

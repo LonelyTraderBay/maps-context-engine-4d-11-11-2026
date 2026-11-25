@@ -40,6 +40,7 @@ type windowsRevisionHead struct {
 	BindingRevision    int64                  `json:"binding_revision"`
 	ConfigDigest       string                 `json:"config_digest"`
 	Manifest           index.RevisionManifest `json:"manifest"`
+	ParentBinding      string                 `json:"parent_binding,omitempty"`
 }
 
 func validWindowsRevisionOID(revision string) bool {
@@ -55,7 +56,8 @@ func (h windowsRevisionHead) validIdentity() bool {
 		model.ValidDigest(h.Profile) && model.ValidDigest(h.Policy) && h.PolicyEpoch > 0 && h.PolicyEpoch < 1<<53 &&
 		validWindowsRevisionOID(h.Revision) && model.ValidDigest(h.Binding) &&
 		model.ValidUUID(h.CatalogIncarnation) && model.ValidUUID(h.IndexIncarnation) &&
-		h.BindingRevision > 0 && h.BindingRevision < 1<<53 && model.ValidDigest(h.ConfigDigest)
+		h.BindingRevision > 0 && h.BindingRevision < 1<<53 && model.ValidDigest(h.ConfigDigest) &&
+		(h.ParentBinding == "" || model.ValidDigest(h.ParentBinding) && h.ParentBinding != h.Binding)
 }
 
 func (h windowsRevisionHead) valid() bool {
@@ -75,6 +77,7 @@ func (h windowsRevisionHead) validDraft() bool {
 }
 
 func (h windowsRevisionHead) draftDigest() string {
+	h.ParentBinding = ""
 	raw, _ := json.Marshal(h) // The draft contains only scalars and a scalar manifest.
 	return windowsBytesDigest(raw)
 }

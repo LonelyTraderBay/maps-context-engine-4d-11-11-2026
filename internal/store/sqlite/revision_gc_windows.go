@@ -44,7 +44,7 @@ func CollectWindowsSupersededRevision(ctx context.Context, installation, worktre
 			if err != nil {
 				return out, err
 			}
-			scope := windowsRevisionScope{o.files, observed, slot.IndexIncarnation, options}
+			scope := windowsRevisionScope{o.files, observed, slot.IndexIncarnation, options.digest}
 			check := func(ctx context.Context) error {
 				if err := errors.Join(ctx.Err(), o.check(), o.files.checkServe(ctx, "")); err != nil {
 					return err

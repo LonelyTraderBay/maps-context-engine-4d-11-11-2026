@@ -59,10 +59,12 @@ CREATE VIRTUAL TABLE revision_stage_fts USING fts5(entry UNINDEXED, body, tokeni
 // RevisionStage borrows a single writer from the owner of a private staging
 // database. It does not open paths, publish data, or grant read access.
 type RevisionStage struct {
-	db        *sql.DB
-	binding   string
-	sealed    bool
-	authorize func(context.Context, string) error
+	db         *sql.DB
+	binding    string
+	sealed     bool
+	hasOrigins bool
+	origins    RevisionOriginReader
+	authorize  func(context.Context, string) error
 }
 
 type RevisionStageCheckpoint struct {
@@ -83,6 +85,8 @@ type RevisionStagePart struct {
 	Offset     int64
 	Data       []byte
 	Exclusion  string
+	ObjectID   string                `json:"ObjectID,omitempty"`
+	Origin     *RevisionSourceOrigin `json:"Origin,omitempty"`
 }
 
 type RevisionStageBatch struct {
@@ -100,7 +104,7 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 	if err := authorize(ctx, ""); err != nil {
 		return nil, err
 	}
-	s := &RevisionStage{db: db, binding: binding, authorize: authorize}
+	s := &RevisionStage{db: db, binding: binding, authorize: authorize, hasOrigins: true}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		var exists, objectCount int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name='revision_stage_state' AND type='table'").Scan(&exists); err != nil {
@@ -116,10 +120,14 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 			if _, err := tx.ExecContext(ctx, revisionStageSchema); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_state VALUES(1, 1, ?, 0, 0, 0, 0)", binding)
+			if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_state VALUES(1, 1, ?, 0, 0, 0, 0)", binding); err != nil {
+				return err
+			}
+		}
+		if _, err := s.readCheckpoint(ctx, tx); err != nil {
 			return err
 		}
-		_, err := s.readCheckpoint(ctx, tx)
+		_, err := tx.ExecContext(ctx, revisionOriginSchema)
 		return err
 	})
 	if err != nil {
@@ -135,7 +143,17 @@ func OpenSealedRevisionStage(ctx context.Context, db *sql.DB, binding string, au
 		return nil, ErrInvalidStore
 	}
 	s := &RevisionStage{db: db, binding: binding, authorize: authorize, sealed: true}
-	state, err := s.Checkpoint(ctx)
+	var state RevisionStageCheckpoint
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='revision_stage_origins'").Scan(&count); err != nil {
+			return err
+		}
+		s.hasOrigins = count == 1
+		var err error
+		state, err = s.readCheckpoint(ctx, tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +272,15 @@ func (s *RevisionStage) stagePart(ctx context.Context, tx *sql.Tx, state *Revisi
 			return ErrRevisionStageConflict
 		}
 	}
+	if part.Offset == 0 && part.ObjectID != "" {
+		if err := s.storeRevisionOrigin(ctx, tx, part); err != nil {
+			return err
+		}
+	}
+	if part.Origin != nil {
+		state.CompletedFiles++
+		return nil
+	}
 	if len(part.Data) != 0 {
 		hash := sha256.Sum256(part.Data)
 		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_chunks VALUES(?,?,?,?)",
@@ -293,6 +320,12 @@ func revisionBatchDigest(batch RevisionStageBatch) (string, error) {
 			return "", ErrCaptureLimit
 		}
 		bytes += len(part.Data) + len(part.Path)
+		// A physical part is already pinned by its SHA-256 and bytes.
+		// Keep its old digest so drafts created before object metadata
+		// was recorded can still resume. Origin references pin the OID.
+		if part.Origin == nil {
+			part.ObjectID = ""
+		}
 		if err := encoder.Encode(part); err != nil {
 			return "", err
 		}
@@ -305,12 +338,22 @@ func validateRevisionStagePart(part RevisionStagePart) error {
 		return ErrInvalidStore
 	}
 	if part.Exclusion == "" {
+		if part.ObjectID != "" && !validRevisionObjectID(part.ObjectID) {
+			return ErrInvalidStore
+		}
+		if part.Origin != nil {
+			if part.Offset != 0 || len(part.Data) != 0 || !model.ValidDigest(part.FileSHA256) || part.ObjectID == "" ||
+				!model.ValidDigest(part.Origin.Binding) || policy.CheckPath(part.Origin.Path) != nil {
+				return ErrInvalidStore
+			}
+			return policy.CheckPath(part.Path)
+		}
 		if !model.ValidDigest(part.FileSHA256) || part.FileSize != 0 && len(part.Data) == 0 {
 			return ErrInvalidStore
 		}
 		return policy.CheckPath(part.Path)
 	}
-	if part.Offset != 0 || len(part.Data) != 0 || part.FileSHA256 != "" {
+	if part.Offset != 0 || len(part.Data) != 0 || part.FileSHA256 != "" || part.ObjectID != "" || part.Origin != nil {
 		return ErrInvalidStore
 	}
 	switch part.Exclusion {

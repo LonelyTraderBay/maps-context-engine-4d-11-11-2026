@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **5/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **6/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -21,8 +21,8 @@
 | 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DONE | Biên nhận XL02 trong mục bên dưới |
 | 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DONE | `xl03-owner-receipt.json` |
 | 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DONE | `xl04-product-receipt.json` |
-| 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DOING | — |
-| 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | TODO | — |
+| 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DONE | `xl05-incremental-receipt.json` |
+| 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DOING | Chuẩn bị fixture và phép đo pilot |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | TODO | — |
 | 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | TODO | — |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
@@ -247,13 +247,23 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 
 **Nơi làm việc** — [invalidation](../../../internal/indexer/invalidation.go), [partition plan](../../../internal/indexer/partition.go), [Watch Windows](../../../internal/compose/native_index_windows.go), [S27](../../../Maps-Context-Engine-4D_SPEC.md#L4037).
 
-- [ ] Thêm `TestLargeIncrementalMatchesRebuild`. Mỗi trạng thái thêm/sửa/xóa/đổi tên, đổi revision, thay profile hoặc policy đều so với kết quả cold rebuild trên state độc lập. Kiểm bỏ sót sự kiện Watch bằng fixture.
-- [ ] Dùng diff Git theo hai commit đã ghim và hash nguồn để giữ lại dữ liệu không đổi. Xử lý đổi tên như bỏ đường dẫn cũ và thêm đường dẫn mới, cho tái sử dụng byte vừa xác minh. So lại danh mục đích từ oracle độc lập, gồm file bị xóa và thay chính sách. Thay cấu hình ảnh hưởng kết quả hoặc thay policy phải làm mất hiệu lực hàng tái sử dụng chịu ảnh hưởng. Nếu không chứng minh được revision cha hoặc đầu vào liên quan, quay về dựng từ revision đích đầy đủ bằng đường XL02.
-- [ ] Với dữ liệu working tree, kiểm giao diện đọc nguồn theo snapshot và giao diện kiểm độ mới trước edit riêng. Kiểm watcher bị mất sự kiện, branch đổi, object thiếu. Báo đúng trạng thái khi chưa xác minh live.
-- [ ] Đo số tệp và byte được đọc lại, thời gian, RAM, dung lượng đỉnh, số công việc được tái sử dụng. No-op trong cùng binding giữ generation và không tạo hay ghi lại nội dung/FTS. Ca sửa một tệp kiểm lượng ghi nội dung và FTS chỉ thuộc phần thay đổi hoặc bắt buộc xác minh lại, có counter tách metadata Git, payload và overhead. Kết quả được đối chiếu toàn bộ với rebuild sạch.
-- [ ] Đặt `TestLargeIncrementalMatchesRebuild` trong `internal/compose/native_revision_index_windows_test.go`. Chạy `go test -count=1 -v ./internal/compose -run '^TestLargeIncrementalMatchesRebuild$'` trên Windows. Chạy tiếp `go test ./internal/indexer ./internal/compose ./internal/store/sqlite/index`. Lưu cả đối chiếu cold rebuild và log qua binary native.
+- [x] Thêm `TestLargeIncrementalMatchesRebuild`. Mỗi trạng thái thêm/sửa/xóa/đổi tên, đổi revision, thay profile hoặc policy đều so với kết quả cold rebuild trên state độc lập. Kiểm bỏ sót sự kiện Watch bằng fixture.
+- [x] So đường dẫn và OID blob trong Git tree của revision đích với danh mục của commit cha đã ghim, dùng hash SHA-256 đã xác minh để giữ lại dữ liệu không đổi. Xử lý đổi tên như bỏ đường dẫn cũ và thêm đường dẫn mới, cho tái sử dụng byte vừa xác minh. So lại danh mục đích từ oracle độc lập, gồm file bị xóa và thay chính sách. Thay cấu hình ảnh hưởng kết quả hoặc thay policy phải làm mất hiệu lực hàng tái sử dụng chịu ảnh hưởng. Nếu không chứng minh được revision cha hoặc đầu vào liên quan, quay về dựng từ revision đích đầy đủ bằng đường XL02.
+- [x] Với dữ liệu working tree, kiểm giao diện đọc nguồn theo snapshot và giao diện kiểm độ mới trước edit riêng. Kiểm watcher bị mất sự kiện, branch đổi, object thiếu. Báo đúng trạng thái khi chưa xác minh live.
+- [x] Đo số tệp và byte được đọc lại, thời gian, RAM, dung lượng đỉnh, số công việc được tái sử dụng. No-op trong cùng binding giữ generation và không tạo hay ghi lại nội dung/FTS. Ca sửa một tệp kiểm lượng ghi nội dung và FTS chỉ thuộc phần thay đổi hoặc bắt buộc xác minh lại, có counter tách metadata Git, payload và overhead. Kết quả được đối chiếu toàn bộ với rebuild sạch.
+- [x] Đặt `TestLargeIncrementalMatchesRebuild` cùng fixture AppContainer trong `tests/integration/platform_large_revision_windows_test.go`. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeIncrementalMatchesRebuild$'` trên Windows. Chạy tiếp `go test ./internal/indexer ./internal/compose ./internal/store/sqlite/index`. Lưu cả đối chiếu cold rebuild và log qua binary native.
 
 **Qua bước khi** — Danh mục, hash, truy vấn và các trạng thái đúng bằng cold rebuild. Có bằng chứng ca no-op và sửa một tệp tránh ghi lại toàn bộ repo trong phạm vi thử. Cập nhật khi thay đổi rộng báo rõ công việc phải làm lại.
+
+**Kết quả XL05** — PASS Windows native/NTFS trong `xl05-incremental-receipt.json`. Hai bản thử đều dẫn xuất từ bản sao Vittrade. So 4.182 mục, mọi hash, kết quả tìm chính xác và byte đọc mẫu giữa cập nhật và rebuild sạch. Ca thêm/xóa/đổi tên ghi 39 byte mới, bỏ đường dẫn cũ và dùng lại byte của tệp đổi tên. Đổi chính sách làm generation cũ hết quyền và dữ liệu mới khớp rebuild độc lập. Chuyển ngược revision dùng dựng sạch, thiếu commit giữ generation đang phục vụ. Watch working tree trên Windows kiểm lại nguồn mỗi lượt polling và đã công bố sửa đổi mà không cần tín hiệu từ hệ thống tệp. Giao diện kiểm working tree của snapshot commit trả `unknown`.
+
+| Ca | Byte nguồn ghi | Hàng FTS mới | Lượt mở blob Git | Byte blob đưa vào bộ quét | Thời gian CLI |
+|---|---:|---:|---:|---:|---:|
+| Sửa một tệp | 54 | 1 | 91 | 2.935.529 | 3,75 giây |
+| Dựng sạch | 36.494.795 | 4.075 | 8.275 | 75.925.011 | 3,71 giây |
+| No-op | 0 | 0 | 0 | 0 | 188 ms |
+
+Cập nhật dùng lại 4.092 tệp. Bản sao Git tạm vẫn là 220.621.134 byte ở cả ca sửa và dựng sạch. Danh mục stream 597.193 byte. Mẫu 200 ms ghi RAM cây tiến trình đỉnh 179.265.536 byte khi sửa, 196.726.784 byte khi dựng sạch. WAL đỉnh tương ứng 4.309.552 và 8.862.152 byte. Số I/O là mức tối thiểu quan sát được. Chênh lệch thời gian giữa hai lần chạy đơn lẻ còn chịu ảnh hưởng của cache hệ điều hành. Draft định dạng trước XL05 tiếp tục dựa vào SHA-256 của lô cũ. Tệp cũ thiếu OID được đọc và xác minh lại khi cần.
 
 ## XL06 — Đo 1 GB, trên một triệu dòng và 10 GB
 
@@ -350,3 +360,5 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 | 25/11/2026 | XL04 | DOING | Đã kiểm parser, luồng Git có giới hạn và công bố bản sao Vittrade qua fixture owner. | Nối runner Git và CLI/MCP/Explorer. |
 | 25/11/2026 | XL04 | DONE | CLI Git công bố bản sao, đối chiếu đủ 4.182 mục và đọc thống nhất ở CLI/MCP/Explorer HTTP. | XL05. |
 | 25/11/2026 | XL05 | DOING | Bắt đầu kiểm sai khác giữa hai revision và lượng ghi khi chỉ sửa một tệp. | Tích hợp tái sử dụng nguồn và so cold rebuild. |
+| 25/11/2026 | XL05 | DONE | Native hai bản sao khớp rebuild ở 4.182 mục. No-op giữ generation và không đọc Git. | xl05-incremental-receipt.json |
+| 25/11/2026 | XL06 | DOING | Bắt đầu chuẩn bị nguồn sinh có seed và oracle cho pilot 1 GB. | Đo theo volume và so lại danh mục. |

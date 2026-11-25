@@ -8,20 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/compose"
-	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
-	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
-	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
-	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/runtime"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/compose"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/runtime"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,8 +30,10 @@ import (
 
 type windowsRevisionFixture struct {
 	bin, root, target, worktree, profile, second, secondProfile string
-	copyWorktree, copyProfile                                   string
+	copies                                                      []windowsRevisionTestBinding
 }
+
+type windowsRevisionTestBinding struct{ worktree, profile string }
 
 func TestLargeRevisionOwner(t *testing.T) {
 	testWindowsPackagedProfile(t, func(ctx context.Context, f windowsRevisionFixture) {
@@ -669,8 +672,8 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 		const revision = "1814ac67548595121026d86cb02d2d61cdb005af"
 		call := func(oid string, code int) []byte {
 			t.Helper()
-			command := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "index", "--worktree-id", f.copyWorktree,
-				"--profile-id", f.copyProfile, "--revision", oid)
+			command := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "index", "--worktree-id", f.copies[0].worktree,
+				"--profile-id", f.copies[0].profile, "--revision", oid)
 			command.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
 			output, err := command.CombinedOutput()
 			got := 0
@@ -682,7 +685,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 				got = exited.ExitCode()
 			}
 			if got != code {
-				detail := compose.RunWindowsRevisionIndex(ctx, f.root, "", f.copyWorktree, f.copyProfile, oid, 4, func(compose.NativeRevisionProgress) error { return nil })
+				detail := compose.RunWindowsRevisionIndex(ctx, f.root, "", f.copies[0].worktree, f.copies[0].profile, oid, 4, func(compose.NativeRevisionProgress) error { return nil })
 				t.Logf("native boundary detail: %v", detail)
 				t.Fatalf("revision CLI returned %d, expected %d: %s", got, code, output)
 			}
@@ -702,7 +705,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 			t.Fatal(err)
 		}
 		defaults := model.DefaultRuntimeConfig().Core
-		policy := model.PolicyAdminRequest{WorktreeID: f.copyWorktree, ExpectedEpoch: 1, Policy: model.PolicyConfig{
+		policy := model.PolicyAdminRequest{WorktreeID: f.copies[0].worktree, ExpectedEpoch: 1, Policy: model.PolicyConfig{
 			SchemaVersion: 1, AllowedRoots: []string{copyPath}, DeniedGlobs: []string{}, TrustedRulePaths: []string{}, DependencyRoots: []string{},
 			AllowedExecutables: []model.AllowedExecutable{{Path: gitPath, SHA256: fmt.Sprintf("%x", hash.Sum(nil))}},
 			MaxFileBytes:       defaults.MaxFileBytes, MaxSourceBytes: defaults.MaxSourceBytesPerSnapshot,
@@ -712,7 +715,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := sqlite.SetWindowsCatalogPolicy(ctx, f.root, f.copyWorktree, payload); err != nil {
+		if _, err := sqlite.SetWindowsCatalogPolicy(ctx, f.root, f.copies[0].worktree, payload); err != nil {
 			t.Fatal(err)
 		}
 		call(strings.Repeat("1", 40), 3)
@@ -727,7 +730,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 		}
 		query := func(operation, body string) model.Response {
 			t.Helper()
-			cli := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "--worktree-id", f.copyWorktree, "--profile-id", f.copyProfile, "query", operation, "--input-json", "-")
+			cli := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "--worktree-id", f.copies[0].worktree, "--profile-id", f.copies[0].profile, "query", operation, "--input-json", "-")
 			cli.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
 			cli.Stdin = strings.NewReader(body)
 			stdout, err := cli.Output()
@@ -777,7 +780,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 			t.Fatalf("CLI did not return the pinned sample range: %+v", source)
 		}
 		verifyPackagedRevisionReaders(t, ctx, f, revision, source, requestAtMatch)
-		volume, err := sqlite.ReadWindowsPublishedRevision(ctx, f.root, f.copyWorktree, f.copyProfile, func(p sqlite.WindowsRevisionPublication, stage *index.RevisionStage) error {
+		volume, err := sqlite.ReadWindowsPublishedRevision(ctx, f.root, f.copies[0].worktree, f.copies[0].profile, func(p sqlite.WindowsRevisionPublication, stage *index.RevisionStage) error {
 			if p.Revision != revision || p.Manifest.SourceFiles != 4093 || p.Manifest.Entries != 4182 ||
 				!bytes.Contains(output, []byte(p.Generation)) || !bytes.Contains(reused, []byte(p.Generation)) {
 				return fmt.Errorf("publisher changed generation or coverage: %+v", p)
@@ -805,7 +808,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 		if _, ok := requestAtMatch["cursor"]; !ok {
 			t.Fatal("fixture should exercise a continuation")
 		}
-		queryOld := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "--worktree-id", f.copyWorktree, "--profile-id", f.copyProfile,
+		queryOld := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "--worktree-id", f.copies[0].worktree, "--profile-id", f.copies[0].profile,
 			"query", "locate", "--input-json", "-")
 		queryOld.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
 		queryOld.Stdin = bytes.NewReader(stale)
@@ -820,7 +823,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 
 func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsRevisionFixture, revision string, source model.SourceRef, body map[string]any) {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "mcp", "--worktree-id", f.copyWorktree, "--profile-id", f.copyProfile)
+	cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "mcp", "--worktree-id", f.copies[0].worktree, "--profile-id", f.copies[0].profile)
 	cmd.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
 	client := sdk.NewClient(&sdk.Implementation{Name: "mce4d_revision_fixture", Version: "1"}, nil)
 	session, err := client.Connect(ctx, &sdk.CommandTransport{Command: cmd, TerminateDuration: 3 * time.Second}, nil)
@@ -846,7 +849,7 @@ func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsR
 	}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
-	u, code := startPackagedWindowsExplorer(t, child, f.bin, f.root, f.copyWorktree, f.copyProfile)
+	u, code := startPackagedWindowsExplorer(t, child, f.bin, f.root, f.copies[0].worktree, f.copies[0].profile)
 	origin := u.Scheme + "://" + u.Host
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	var bearer string
@@ -958,4 +961,256 @@ func comparePublishedVittradeInventory(t *testing.T, ctx context.Context, stage 
 	}
 	t.Logf("published revision oracle: 4182 entries, admitted Dart=%d bytes=%d, authorized bytes=%d, exclusions: binary=%d policy=%d",
 		dart, dartBytes, sourceBytes, counts["binary"], counts["content_policy"])
+}
+
+func TestLargeIncrementalMatchesRebuild(t *testing.T) {
+	source, git := os.Getenv("MCE4D_XL04_CLI_COPY"), os.Getenv("MCE4D_XL04_GIT")
+	if source == "" || git == "" {
+		t.Skip("requires the isolated Vittrade copy and installed Git for Windows")
+	}
+	if !filepath.IsAbs(source) || filepath.Base(source) != "repo" ||
+		!strings.HasPrefix(filepath.Base(filepath.Dir(source)), "20261125-xl00-") {
+		t.Fatal("invalid isolated Vittrade source")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	deltaRepo, coldRepo := filepath.Join(root, "delta"), filepath.Join(root, "cold")
+	command := func(args ...string) string {
+		t.Helper()
+		prefix := []string{"--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch", "-c", "core.hooksPath=NUL",
+			"-c", "user.name=Maps fixture", "-c", "user.email=fixture@example.invalid"}
+		cmd := exec.CommandContext(ctx, git, append(prefix, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_COUNT=0", "GIT_TERMINAL_PROMPT=0")
+		reply, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated Git %s: %v %s", args[0], err, reply)
+		}
+		return strings.TrimSpace(string(reply))
+	}
+	const base = "1814ac67548595121026d86cb02d2d61cdb005af"
+	command("clone", "--local", "--no-hardlinks", "--no-checkout", "--", source, deltaRepo)
+	if command("-C", deltaRepo, "rev-parse", "HEAD") != base {
+		t.Fatal("copy is not the pinned revision")
+	}
+	command("-C", deltaRepo, "read-tree", base)
+	const changedPath = "flutter_app/lib/main.dart"
+	path := filepath.Join(deltaRepo, filepath.FromSlash(changedPath))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	changed := []byte("void main() { print('maps_xl_delta_single_change'); }\n")
+	if err := os.WriteFile(path, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command("-C", deltaRepo, "add", "-f", "--", changedPath)
+	command("-C", deltaRepo, "commit", "--no-gpg-sign", "--no-verify", "-m", "temporary XL05 fixture")
+	next := command("-C", deltaRepo, "rev-parse", "HEAD")
+	if command("-C", deltaRepo, "diff-tree", "--no-commit-id", "--name-only", "-r", base, next) != changedPath {
+		t.Fatal("fixture differs by more than one tracked file")
+	}
+	const renamed = "flutter_app/lib/xl05_renamed.dart"
+	const added = "flutter_app/lib/xl05_added.dart"
+	const removed = "flutter_app/README.md"
+	addedBytes := []byte("const xl05Added = 'temporary fixture';\n")
+	if err := os.Rename(path, filepath.Join(deltaRepo, filepath.FromSlash(renamed))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deltaRepo, filepath.FromSlash(added)), addedBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	command("-C", deltaRepo, "rm", "--cached", "--", changedPath, removed)
+	command("-C", deltaRepo, "add", "-f", "--", renamed, added)
+	command("-C", deltaRepo, "commit", "--no-gpg-sign", "--no-verify", "-m", "temporary XL05 add remove rename")
+	mixed := command("-C", deltaRepo, "rev-parse", "HEAD")
+	command("clone", "--local", "--no-hardlinks", "--no-checkout", "--", deltaRepo, coldRepo)
+	gitBytes, err := os.ReadFile(git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitHash := fmt.Sprintf("%x", sha256.Sum256(gitBytes))
+	testWindowsPackagedProfile(t, func(ctx context.Context, f windowsRevisionFixture) {
+		limits := model.DefaultRuntimeConfig().Core
+		runIndex := func(binding windowsRevisionTestBinding, oid string, want int) []byte {
+			t.Helper()
+			cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "index", "--worktree-id", binding.worktree,
+				"--profile-id", binding.profile, "--revision", oid)
+			cmd.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
+			raw, resources, err := measureRevisionCommand(ctx, f.root, 2<<30, cmd)
+			if err != nil || want != 0 {
+				var exit *exec.ExitError
+				if want == 0 || !errors.As(err, &exit) || exit.ExitCode() != want {
+					t.Fatalf("index %s wanted exit %d: %v %s", oid, want, err, raw)
+				}
+			}
+			t.Logf("Windows resource sample revision=%s worktree=%s interval=%s %+v", oid, binding.worktree, revisionSampleInterval, resources)
+			return raw
+		}
+		indexer := func(binding windowsRevisionTestBinding, oid string) []byte {
+			return runIndex(binding, oid, 0)
+		}
+		targets := []string{deltaRepo, coldRepo}
+		setPolicy := func(i int, epoch int64, denied []string) {
+			t.Helper()
+			scope := f.copies[i]
+			rule := model.PolicyAdminRequest{WorktreeID: scope.worktree, ExpectedEpoch: epoch, Policy: model.PolicyConfig{
+				SchemaVersion: 1, AllowedRoots: []string{targets[i]}, DeniedGlobs: denied, TrustedRulePaths: []string{},
+				DependencyRoots: []string{}, AllowedExecutables: []model.AllowedExecutable{{Path: git, SHA256: gitHash}},
+				MaxFileBytes: limits.MaxFileBytes, MaxSourceBytes: limits.MaxSourceBytesPerSnapshot, MaxOutputBytes: limits.MaxOutputBytes, SecretRulesVersion: "builtin-v1",
+			}}
+			raw, err := json.Marshal(rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sqlite.SetWindowsCatalogPolicy(ctx, f.root, scope.worktree, raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range targets {
+			setPolicy(i, 1, []string{})
+		}
+		indexer(f.copies[0], base)
+		started := time.Now()
+		deltaOutput := indexer(f.copies[0], next)
+		deltaTime := time.Since(started)
+		started = time.Now()
+		noOpOutput := indexer(f.copies[0], next)
+		noOpTime := time.Since(started)
+		type observed struct {
+			stats      index.RevisionStorageStats
+			rows       []index.RevisionInventoryFile
+			generation string
+			hit        index.RevisionTextHit
+			sample     []byte
+		}
+		read := func(binding windowsRevisionTestBinding, revision, expectedPath string) (out observed) {
+			t.Helper()
+			_, err := sqlite.ReadWindowsPublishedRevision(ctx, f.root, binding.worktree, binding.profile, func(p sqlite.WindowsRevisionPublication, stage *index.RevisionStage) error {
+				if p.Revision != revision {
+					return errors.New("unexpected active revision")
+				}
+				out.generation = p.Generation
+				stats, err := stage.RevisionStorageStats(ctx)
+				if err != nil {
+					return err
+				}
+				out.stats = stats
+				if err := stage.VisitRevisionInventory(ctx, func(row index.RevisionInventoryFile) error { out.rows = append(out.rows, row); return nil }); err != nil {
+					return err
+				}
+				input := index.RevisionTextRequest{Query: "maps_xl_delta_single_change", Limit: 2, MaxChunks: 256}
+				for i := 0; i < 32 && out.hit.Path == ""; i++ {
+					page, err := stage.SearchRevisionText(ctx, input)
+					if err != nil {
+						return err
+					}
+					if len(page.Hits) > 0 {
+						out.hit = page.Hits[0]
+						break
+					}
+					if page.Next == nil {
+						break
+					}
+					input.After = page.Next
+				}
+				if out.hit.Path != expectedPath || out.hit.SHA256 != fmt.Sprintf("%x", sha256.Sum256(changed)) {
+					return fmt.Errorf("wrong indexed changed file: %+v", out.hit)
+				}
+				for _, file := range out.rows {
+					if file.Exclusion != "" || file.Bytes < 8 || file.Path == expectedPath {
+						continue
+					}
+					data, err := stage.ReadSourceRange(ctx, index.RevisionSourceRangeRequest{Path: file.Path, FileSHA256: file.SHA256, End: 8})
+					if err != nil {
+						return err
+					}
+					out.sample = data.Data
+					break
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		delta := read(f.copies[0], next, changedPath)
+		indexer(f.copies[1], mixed)
+		mixedCold := read(f.copies[1], mixed, renamed)
+		started = time.Now()
+		coldOutput := indexer(f.copies[1], next)
+		coldTime := time.Since(started)
+		cold := read(f.copies[1], next, changedPath)
+		if !bytes.Contains(deltaOutput, []byte(delta.generation)) || !bytes.Contains(noOpOutput, []byte(delta.generation)) ||
+			bytes.Contains(noOpOutput, []byte("phase=staging")) ||
+			!bytes.Contains(noOpOutput, []byte("git_shadow_bytes=0 git_tree_bytes=0 blob_reads=0 blob_bytes=0")) {
+			t.Fatal("same revision unexpectedly rewrote the index")
+		}
+		if delta.stats.PhysicalSourceBytes != int64(len(changed)) || delta.stats.FTSDocuments != 1 || delta.stats.ReusedFiles != 4092 ||
+			cold.stats.ReusedFiles != 0 || cold.stats.PhysicalSourceBytes <= delta.stats.PhysicalSourceBytes ||
+			!slices.Equal(delta.rows, cold.rows) || delta.hit != cold.hit || !bytes.Equal(delta.sample, cold.sample) || len(delta.sample) == 0 {
+			t.Fatalf("delta differs from clean rebuild: delta=%+v cold=%+v rows=%d/%d", delta.stats, cold.stats, len(delta.rows), len(cold.rows))
+		}
+		workspace := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "--worktree-id", f.copies[0].worktree, "--profile-id", f.copies[0].profile,
+			"query", "status", "--input-json", "-")
+		workspace.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
+		workspace.Stdin = strings.NewReader(`{"verify":"workspace"}`)
+		raw, _ := workspace.Output()
+		if !bytes.Contains(raw, []byte(`"freshness":{"status":"unknown"`)) {
+			t.Fatal("pinned revision claimed live workspace equality")
+		}
+		t.Logf("native delta writes %d source bytes and %d FTS row, reuses %d sources. Clean rebuild writes %d bytes and %d FTS rows. %d inventory rows and exact reads agree.",
+			delta.stats.PhysicalSourceBytes, delta.stats.FTSDocuments, delta.stats.ReusedFiles, cold.stats.PhysicalSourceBytes, cold.stats.FTSDocuments, len(delta.rows))
+		t.Logf("CLI duration delta=%s clean=%s no-op=%s, including the protected Git shadow", deltaTime, coldTime, noOpTime)
+		for i, output := range [][]byte{deltaOutput, coldOutput, noOpOutput} {
+			lines := bytes.Split(bytes.TrimSpace(output), []byte("\n"))
+			t.Logf("CLI counters run %d: %s", i, lines[len(lines)-1])
+		}
+		indexer(f.copies[0], mixed)
+		mixedDelta := read(f.copies[0], mixed, renamed)
+		if mixedDelta.stats.PhysicalSourceBytes != int64(len(addedBytes)) || mixedDelta.stats.FTSDocuments != 1 ||
+			mixedDelta.stats.ReusedFiles != 4092 || mixedCold.stats.ReusedFiles != 0 ||
+			!slices.Equal(mixedDelta.rows, mixedCold.rows) || mixedDelta.hit != mixedCold.hit {
+			t.Fatalf("add/delete/rename differs from clean rebuild: delta=%+v cold=%+v", mixedDelta.stats, mixedCold.stats)
+		}
+		var sawAdded, sawRename bool
+		for _, row := range mixedDelta.rows {
+			switch row.Path {
+			case changedPath, removed:
+				t.Fatal("removed path survived into the new revision")
+			case added:
+				sawAdded = true
+			case renamed:
+				sawRename = true
+			}
+		}
+		if !sawAdded || !sawRename {
+			t.Fatal("added or renamed path missing")
+		}
+		t.Logf("add/delete/rename matched clean rebuild, wrote %d source bytes and reused the renamed content", mixedDelta.stats.PhysicalSourceBytes)
+		for i := range targets {
+			setPolicy(i, 2, []string{added})
+			_, err := sqlite.ReadWindowsPublishedRevision(ctx, f.root, f.copies[i].worktree, f.copies[i].profile,
+				func(sqlite.WindowsRevisionPublication, *index.RevisionStage) error {
+					t.Fatal("revoked generation remained readable")
+					return nil
+				})
+			if !errors.Is(err, sqlite.ErrRevisionStale) {
+				t.Fatalf("changed policy did not invalidate old generation: %v", err)
+			}
+			indexer(f.copies[i], mixed)
+		}
+		policyDelta := read(f.copies[0], mixed, renamed)
+		policyCold := read(f.copies[1], mixed, renamed)
+		if !slices.Equal(policyDelta.rows, policyCold.rows) || policyDelta.hit != policyCold.hit ||
+			policyDelta.stats != policyCold.stats || policyDelta.stats.ReusedFiles != 0 ||
+			policyDelta.stats.PhysicalSourceBytes != mixedCold.stats.PhysicalSourceBytes-int64(len(addedBytes)) {
+			t.Fatalf("changed policy differs from clean rebuild: %+v vs %+v", policyDelta.stats, policyCold.stats)
+		}
+		runIndex(f.copies[0], strings.Repeat("f", 40), 3)
+		if stillActive := read(f.copies[0], mixed, renamed); stillActive.generation != policyDelta.generation {
+			t.Fatal("missing commit changed the current publication")
+		}
+		t.Log("policy revocation, isolated profiles, backwards revision and missing commit left the expected generation readable")
+	}, deltaRepo, coldRepo)
 }

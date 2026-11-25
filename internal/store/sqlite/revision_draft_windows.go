@@ -110,6 +110,7 @@ func populateWindowsRevision(ctx context.Context, path string, budget int64, inp
 		return index.RevisionManifest{}, err
 	}
 	input.Stage = stage
+	stage.SetRevisionOriginReader(input.ResolveOrigin)
 	expected, err := build(input)
 	if err != nil {
 		return index.RevisionManifest{}, err

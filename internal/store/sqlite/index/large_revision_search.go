@@ -101,7 +101,7 @@ WHERE exclusion IS NULL AND path>=? ORDER BY path LIMIT ?`, after.Path, metadata
 			if err := s.authorize(ctx, file.path); err != nil {
 				return err
 			}
-			if err := scanRevisionTextFile(ctx, tx, file, lower, input, &visited, &result); err != nil {
+			if err := s.scanSearchFile(ctx, tx, file, lower, input, &visited, &result); err != nil {
 				return err
 			}
 			if err := s.authorize(ctx, file.path); err != nil {
@@ -119,17 +119,40 @@ WHERE exclusion IS NULL AND path>=? ORDER BY path LIMIT ?`, after.Path, metadata
 	return result, nil
 }
 
-func scanRevisionTextFile(ctx context.Context, tx *sql.Tx, file revisionSearchFile, lower int64, input RevisionTextRequest,
+func (s *RevisionStage) scanSearchFile(ctx context.Context, tx *sql.Tx, file revisionSearchFile, lower int64, input RevisionTextRequest,
+	visited *int, result *RevisionTextPage) error {
+	origin, err := s.sourceOrigin(ctx, tx, file.entry)
+	if err != nil {
+		return err
+	}
+	if origin == nil {
+		return scanRevisionTextFile(ctx, tx, file, file.entry, lower, input, visited, result)
+	}
+	return s.withSourceOrigin(ctx, *origin, func(base *RevisionStage) error {
+		return base.transaction(ctx, func(source *sql.Tx) error {
+			entry, err := base.verifiedOriginEntry(ctx, source, origin.Path, file.hash, file.size)
+			if err != nil {
+				return err
+			}
+			if err := scanRevisionTextFile(ctx, source, file, entry, lower, input, visited, result); err != nil {
+				return err
+			}
+			return base.authorize(ctx, origin.Path)
+		})
+	})
+}
+
+func scanRevisionTextFile(ctx context.Context, tx *sql.Tx, file revisionSearchFile, physical, lower int64, input RevisionTextRequest,
 	visited *int, result *RevisionTextPage) error {
 	needle := []byte(input.Query)
 	rewind := max(0, lower-int64(len(needle)-1))
 	var first int64
 	if err := tx.QueryRowContext(ctx, `
-SELECT offset FROM revision_stage_chunks WHERE entry=? AND offset<=? ORDER BY offset DESC LIMIT 1`, file.entry, rewind).Scan(&first); err != nil {
+SELECT offset FROM revision_stage_chunks WHERE entry=? AND offset<=? ORDER BY offset DESC LIMIT 1`, physical, rewind).Scan(&first); err != nil {
 		return errors.Join(ErrRevisionStageConflict, err)
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT offset,body,sha256 FROM revision_stage_chunks WHERE entry=? AND offset>=? ORDER BY offset`, file.entry, first)
+SELECT offset,body,sha256 FROM revision_stage_chunks WHERE entry=? AND offset>=? ORDER BY offset`, physical, first)
 	if err != nil {
 		return err
 	}

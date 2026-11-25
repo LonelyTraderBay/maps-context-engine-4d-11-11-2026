@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -125,6 +126,29 @@ func (s *RevisionStage) FindTextInFile(ctx context.Context, path, query string) 
 		}
 		if err := s.authorize(ctx, path); err != nil {
 			return err
+		}
+		if s.hasOrigins {
+			var file revisionSearchFile
+			file.path = path
+			err := tx.QueryRowContext(ctx, "SELECT entry,byte_length,hash FROM revision_stage_files WHERE path=? AND exclusion IS NULL", path).
+				Scan(&file.entry, &file.size, &file.hash)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			origin, err := s.sourceOrigin(ctx, tx, file.entry)
+			if err != nil {
+				return err
+			}
+			if origin != nil {
+				return s.withSourceOrigin(ctx, *origin, func(base *RevisionStage) error {
+					var err error
+					found, err = base.FindTextInFile(ctx, origin.Path, query)
+					return errors.Join(err, s.authorize(ctx, path))
+				})
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `
 SELECT c.offset,c.body FROM revision_stage_chunks c

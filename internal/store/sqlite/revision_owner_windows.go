@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/catalog"
@@ -22,12 +23,16 @@ type WindowsRevisionRequest struct {
 }
 
 type WindowsRevisionBuildScope struct {
-	Binding           catalog.Binding
-	Target, CommonGit *paths.Root
-	LinkedGit, Digest string
-	Check             func(context.Context, string) error
-	Stage             *index.RevisionStage
-	WithGit           func(context.Context, int64, func(WindowsRevisionGit) error) error
+	Binding            catalog.Binding
+	Target, CommonGit  *paths.Root
+	LinkedGit, Digest  string
+	Check              func(context.Context, string) error
+	Stage              *index.RevisionStage
+	SourceMaxFileBytes int64
+	Previous           *index.RevisionStage
+	PreviousOID        string
+	ResolveOrigin      index.RevisionOriginReader
+	WithGit            func(context.Context, int64, func(WindowsRevisionGit) error) error
 }
 
 var ErrRevisionStale = errors.New("revision publication belongs to an older scope")
@@ -67,18 +72,41 @@ func (s windowsRevisionScope) headFor(revision string) windowsRevisionHead {
 
 func (s windowsRevisionScope) matches(head windowsRevisionHead) bool {
 	head.Generation, head.ProofRoot, head.DatabaseSize, head.Manifest = "", "", 0, index.RevisionManifest{}
+	head.ParentBinding = ""
 	return head == s.headFor(head.Revision)
 }
 
-func windowsRevisionConfig(ctx context.Context, config windowsMaintenanceFiles) (string, error) {
-	data, present, err := readWindowsScopeFile(ctx, config, windowsGlobalIgnoreName, 1<<20)
+type windowsRevisionOptions struct {
+	digest       string
+	maxFileBytes int64
+}
+
+func windowsRevisionConfig(ctx context.Context, config windowsMaintenanceFiles) (windowsRevisionOptions, error) {
+	const limit = 1 << 20
+	data, present, err := readWindowsScopeFile(ctx, config, windowsGlobalIgnoreName, limit)
 	if err != nil {
-		return "", err
+		return windowsRevisionOptions{}, err
 	}
-	if !present {
-		return windowsBytesDigest([]byte{0}), nil
+	ignoreDigest := windowsBytesDigest([]byte{0})
+	if present {
+		ignoreDigest = windowsBytesDigest(append([]byte{1}, data...))
 	}
-	return windowsBytesDigest(append([]byte{1}, data...)), nil
+	defaults := model.DefaultRuntimeConfig().Core
+	options := windowsRevisionOptions{digest: ignoreDigest, maxFileBytes: defaults.MaxFileBytes}
+	raw, exists, err := readWindowsScopeConfig(ctx, config, limit)
+	if err != nil || !exists {
+		return options, err
+	}
+	// The worker count does not affect which source bytes can be captured.
+	runtimeConfig, err := model.DecodeRuntimeConfigJSON(raw, limit, 1)
+	if err != nil {
+		return windowsRevisionOptions{}, err
+	}
+	options.maxFileBytes = runtimeConfig.Core.MaxFileBytes
+	if options.maxFileBytes != defaults.MaxFileBytes {
+		options.digest = windowsBytesDigest([]byte(ignoreDigest + ":" + strconv.FormatInt(options.maxFileBytes, 10)))
+	}
+	return options, nil
 }
 
 func (s windowsRevisionScope) profileFolder(ctx context.Context, create bool) (windowsMaintenanceFiles, error) {
@@ -147,28 +175,32 @@ func runWindowsRevisionPublication(ctx context.Context, req WindowsRevisionReque
 			defer func() { resultErr = errors.Join(resultErr, installation.Close()) }()
 			config := o.catalogControl
 			config.control = installation
-			configDigest, err := windowsRevisionConfig(ctx, config)
+			options, err := windowsRevisionConfig(ctx, config)
 			if err != nil {
 				return out, err
 			}
-			scope := windowsRevisionScope{o.files, binding, slot.IndexIncarnation, configDigest}
+			scope := windowsRevisionScope{o.files, binding, slot.IndexIncarnation, options.digest}
 			check := func(ctx context.Context, path string) error {
-				if path != "" {
-					return errors.Join(ctx.Err(), policy.CheckConfiguredPath(path, binding.Policy.DeniedGlobs))
+				if err := ctx.Err(); err != nil {
+					return err
 				}
-				return errors.Join(ctx.Err(), o.check(), o.files.checkServe(ctx, ""), binding.VerifyRoots(target, common, linked))
+				if path != "" {
+					return policy.CheckConfiguredPath(path, binding.Policy.DeniedGlobs)
+				}
+				return errors.Join(o.check(), o.files.checkServe(ctx, ""), binding.VerifyRoots(target, common, linked))
 			}
 			confirm := func(ctx context.Context) error {
 				if err := check(ctx, ""); err != nil {
 					return err
 				}
 				now, err := windowsRevisionConfig(ctx, config)
-				if err != nil || now != configDigest {
+				if err != nil || now != options {
 					return errors.Join(ErrStateChanged, err)
 				}
 				return nil
 			}
-			input := WindowsRevisionBuildScope{Binding: binding, Target: target, CommonGit: common, LinkedGit: linked, Check: check}
+			input := WindowsRevisionBuildScope{Binding: binding, Target: target, CommonGit: common, LinkedGit: linked,
+				Check: check, SourceMaxFileBytes: options.maxFileBytes}
 			input.WithGit = func(ctx context.Context, budget int64, use func(WindowsRevisionGit) error) error {
 				return o.withWindowsRevisionGit(ctx, binding.Policy, common, req.Revision, budget, confirm, use)
 			}
@@ -210,6 +242,9 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return out, err
 		}
+		if expected != "" && s.matches(active) {
+			next.ParentBinding = active.Binding
+		}
 		raw, err := json.Marshal(next)
 		if err != nil {
 			return out, err
@@ -217,8 +252,11 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 		if err := job.publishStagedWorktreeFile(ctx, windowsRevisionDraftName, raw); err != nil {
 			return out, err
 		}
-	} else if draft != next {
-		return out, ErrStoreRecoveryRequired
+	} else {
+		next.ParentBinding = draft.ParentBinding
+		if draft != next {
+			return out, ErrStoreRecoveryRequired
+		}
 	}
 	sealed, receipt, err := job.readRevisionRecord(ctx, windowsRevisionSealName, req.Profile)
 	if err != nil {
@@ -227,7 +265,7 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 	if active.Binding == next.Binding && (receipt == "" || active != sealed) {
 		return out, ErrStoreRecoveryRequired
 	}
-	if receipt != "" && (!s.matches(sealed) || next.Binding != sealed.Binding) {
+	if receipt != "" && (!s.matches(sealed) || next.Binding != sealed.Binding || next.ParentBinding != sealed.ParentBinding) {
 		return out, ErrStoreRecoveryRequired
 	}
 	acl := windowsControlACL{owner: job.acl.owner, inheritOwner: true}
@@ -238,6 +276,20 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 	defer func() { resultErr = errors.Join(resultErr, data.control.Close()) }()
 	if receipt == "" {
 		input.Digest = next.Binding
+		// The enclosing worktree writer checks full authority at each batch
+		// and at publication. Historical rows bind to that same held scope.
+		priorCheck := revisionHistoricalCheck(input.Check)
+		origins := windowsRevisionOrigins{scope: s, profile: profile, check: priorCheck}
+		defer func() { resultErr = errors.Join(resultErr, origins.close()) }()
+		input.ResolveOrigin = origins.use
+		if next.ParentBinding != "" {
+			parent, head, err := s.openRevisionByBinding(ctx, profile, next.ParentBinding, priorCheck)
+			if err != nil {
+				return out, err
+			}
+			defer func() { resultErr = errors.Join(resultErr, parent.close()) }()
+			input.Previous, input.PreviousOID = parent.RevisionStage, head.Revision
+		}
 		next, err = buildWindowsRevisionDraft(ctx, data, next, req.MaxDatabaseBytes, input, build)
 		if err != nil {
 			return out, err
@@ -292,11 +344,11 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 		return out, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, pools.Close()) }()
-	configDigest, err := windowsRevisionConfig(ctx, pools.config)
+	options, err := windowsRevisionConfig(ctx, pools.config)
 	if err != nil {
 		return out, err
 	}
-	s := windowsRevisionScope{pools.worktree, pools.binding, pools.Summary.IndexIncarnation, configDigest}
+	s := windowsRevisionScope{pools.worktree, pools.binding, pools.Summary.IndexIncarnation, options.digest}
 	folder, err := s.profileFolder(ctx, false)
 	if err != nil {
 		return out, err
@@ -334,7 +386,7 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 			return err
 		}
 		now, err := windowsRevisionConfig(ctx, pools.config)
-		if err != nil || now != configDigest {
+		if err != nil || now != options {
 			return errors.Join(ErrStateChanged, err)
 		}
 		return nil
@@ -344,6 +396,9 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 		return out, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, verified.close()) }()
+	origins := windowsRevisionOrigins{scope: s, profile: folder, check: revisionHistoricalCheck(check)}
+	defer func() { resultErr = errors.Join(resultErr, origins.close()) }()
+	verified.SetRevisionOriginReader(origins.use)
 	record, err := pools.openRevisionRecords(ctx)
 	if err != nil {
 		return out, err
@@ -364,7 +419,10 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 	if err := check(ctx, ""); err != nil {
 		return out, err
 	}
-	return WindowsRevisionReadVolume{DatabaseBytes: verified.disk.dataBytes, ProofBytes: verified.disk.proofBytes}, pools.Check(ctx)
+	volume := origins.volume()
+	volume.DatabaseBytes += verified.disk.dataBytes
+	volume.ProofBytes += verified.disk.proofBytes
+	return volume, pools.Check(ctx)
 }
 
 func (p *WindowsScopedPools) openRevisionRecords(ctx context.Context) (records.State, error) {

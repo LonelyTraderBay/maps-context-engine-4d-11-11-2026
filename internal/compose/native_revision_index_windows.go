@@ -3,7 +3,9 @@ package compose
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
@@ -17,6 +19,24 @@ type NativeRevisionProgress struct {
 	JobID, Revision, Phase, GenerationID        string
 	InventoryComplete                           bool
 	EnumeratedFiles, IndexedFiles, IndexedBytes int64
+	GitShadowBytes, GitTreeBytes                int64
+	BlobReads, BlobBytes                        int64
+}
+
+type revisionCountedReader struct {
+	io.Reader
+	total *int64
+}
+
+func (r revisionCountedReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	*r.total += int64(n)
+	return n, err
+}
+
+type revisionCountedBlob struct {
+	revisionCountedReader
+	io.Closer
 }
 
 // RunWindowsRevisionIndex is the explicit commit-only path. The normal
@@ -49,19 +69,37 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 		return app.ErrCoreLimit
 	}
 	request := sqlite.WindowsRevisionRequest{Installation: installation, Worktree: worktree, Profile: profile, Revision: revision, MaxDatabaseBytes: budget}
+	var shadowBytes, treeBytes, blobReads, blobBytes int64
 	publication, err := sqlite.RunWindowsRevisionPublication(indexCtx, request, func(scope sqlite.WindowsRevisionBuildScope) (manifest index.RevisionManifest, err error) {
-		maxFile := int(min(cfg.Core.MaxFileBytes, scope.Binding.Policy.MaxFileBytes))
+		maxFile := int(min(scope.SourceMaxFileBytes, scope.Binding.Policy.MaxFileBytes))
 		err = scope.WithGit(indexCtx, budget, func(input sqlite.WindowsRevisionGit) error {
+			shadowBytes = input.ShadowBytes
+			open := func(ctx context.Context, oid string) (io.ReadCloser, error) {
+				blob, err := input.OpenObject(ctx, oid)
+				if err != nil {
+					return nil, err
+				}
+				blobReads++
+				return revisionCountedBlob{revisionCountedReader{blob, &blobBytes}, blob}, nil
+			}
 			var captureErr error
-			manifest, captureErr = scope.Stage.CaptureRevision(indexCtx, index.RevisionCaptureInput{Tree: input.Tree,
-				Open: input.OpenObject, Proof: input.Proof, MaxFileBytes: maxFile, Authorize: scope.Check, FinishTree: input.FinishTree,
+			var reuse func(context.Context, inventory.RevisionTreeEntry) (index.RevisionStagePart, bool, error)
+			if scope.Previous != nil && slices.Contains(input.Parents, scope.PreviousOID) {
+				reuse = func(ctx context.Context, entry inventory.RevisionTreeEntry) (index.RevisionStagePart, bool, error) {
+					return scope.Previous.ReusableRevisionSource(ctx, entry.Path, entry.ObjectID, entry.Size)
+				}
+			}
+			manifest, captureErr = scope.Stage.CaptureRevision(indexCtx, index.RevisionCaptureInput{
+				Tree: revisionCountedReader{input.Tree, &treeBytes}, Open: open, Proof: input.Proof,
+				MaxFileBytes: maxFile, Authorize: scope.Check, FinishTree: input.FinishTree, Reuse: reuse,
 				Progress: func(p index.RevisionCaptureProgress) error {
 					phase := "staging"
 					if p.InventoryComplete {
 						phase = "sealing"
 					}
 					return progress(NativeRevisionProgress{JobID: scope.Digest, Revision: revision, Phase: phase, InventoryComplete: p.InventoryComplete,
-						EnumeratedFiles: p.Entries, IndexedFiles: p.SourceFiles, IndexedBytes: p.SourceBytes})
+						EnumeratedFiles: p.Entries, IndexedFiles: p.SourceFiles, IndexedBytes: p.SourceBytes,
+						GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes})
 				},
 			})
 			return captureErr
@@ -82,5 +120,6 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 	}
 	return progress(NativeRevisionProgress{JobID: publication.Job, Revision: publication.Revision, Phase: "published",
 		GenerationID: publication.Generation, InventoryComplete: true, EnumeratedFiles: publication.Manifest.Entries,
-		IndexedFiles: publication.Manifest.SourceFiles, IndexedBytes: publication.Manifest.SourceBytes})
+		IndexedFiles: publication.Manifest.SourceFiles, IndexedBytes: publication.Manifest.SourceBytes,
+		GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes})
 }

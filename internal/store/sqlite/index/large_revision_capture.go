@@ -23,6 +23,7 @@ type RevisionCaptureInput struct {
 	Proof        io.ReadWriteSeeker
 	MaxFileBytes int
 	Authorize    func(context.Context, string) error
+	Reuse        func(context.Context, inventory.RevisionTreeEntry) (RevisionStagePart, bool, error)
 	// FinishTree verifies the process outcome after the metadata stream EOF.
 	FinishTree func() error
 	Progress   func(RevisionCaptureProgress) error
@@ -117,22 +118,39 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scanner *policy.Scanner, entry inventory.RevisionTreeEntry,
 	add func(RevisionStagePart) error) (RevisionStagePart, error) {
 	item := RevisionStagePart{Entry: entry.Sequence, Path: entry.Path, FileSize: max(0, entry.Size)}
-	pathErr := errors.Join(policy.CheckPath(entry.Path), input.Authorize(ctx, entry.Path))
+	pathErr := input.Authorize(ctx, entry.Path)
 	if pathErr != nil && !errors.Is(pathErr, policy.ErrDeniedPath) {
 		return RevisionStagePart{}, pathErr
 	}
 	switch {
-	case errors.Is(pathErr, policy.ErrDeniedPath):
+	case errors.Is(pathErr, policy.ErrDeniedPath), policy.CheckPath(entry.Path) != nil:
 		item.Path, item.FileSize, item.Exclusion = "", 0, "path_policy"
 	case entry.Mode != "100644" && entry.Mode != "100755":
 		item.Exclusion = "unsupported"
 	default:
+		if entry.Size > int64(input.MaxFileBytes) {
+			return RevisionStagePart{}, policy.ErrContentLimit
+		}
+		if input.Reuse != nil {
+			reuse, found, err := input.Reuse(ctx, entry)
+			if err != nil {
+				return RevisionStagePart{}, err
+			}
+			if found {
+				if reuse.Path != entry.Path || reuse.FileSize != entry.Size || reuse.ObjectID != entry.ObjectID || reuse.Origin == nil {
+					return RevisionStagePart{}, ErrRevisionStageConflict
+				}
+				reuse.Entry = entry.Sequence
+				return reuse, add(reuse)
+			}
+		}
 		err := inventory.StreamRevisionBlob(ctx, entry, input.MaxFileBytes, scanner, input.Authorize, input.Open, input.Proof,
 			func(hash string, offset int64, raw []byte) error {
 				if offset == 0 && int64(len(raw)) == entry.Size && isRevisionLFSPointer(raw) {
 					return errRevisionLFSContent
 				}
 				item.FileSHA256 = hash
+				item.ObjectID = entry.ObjectID
 				part := item
 				part.Offset, part.Data = offset, bytes.Clone(raw)
 				return add(part)
