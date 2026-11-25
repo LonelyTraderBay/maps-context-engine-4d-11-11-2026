@@ -343,6 +343,8 @@ Cập nhật sau khi dừng ở lượt cuối mất 35,93 giây, vượt mục 
 
 **Fixture 100 GB đã sẵn sàng** — Revision `c8552ef352211fafd5db3fa8f03ad563972a2993` từ bản sao Vittrade và seed `250611`. Sau 26 phút 39 giây, Git đã tạo và kiểm kê 110.648 tệp sinh, 1.729 nhóm đường dẫn, độ sâu bốn, 430.892.459 dòng vật lý và **100.000.000.000 byte nguồn sinh**. Pack và index của Git chiếm 27.036.945.092 byte. SHA-256 oracle sinh là `2a1ef41c5979e73d796756158d8b6c7c639eabd567b6e98f113d32966488233d`. Đây là biên nhận của dữ liệu đầu vào. Lượt lập chỉ mục đang xác minh quota, resume, publication và kết quả đọc.
 
+**Điểm chạy tiếp 100 GB** — Quota 131.072 byte từ chối trước lô đầu và giữ trạng thái chưa công bố. Sau khi tăng hạn mức, dừng ở 269.729.697 byte đã staged. Resume cold giữ job `70d55d58698875f62c892ce3d236bdd71ee1b554a8207d97f964440a22064c26`, đã staged 25.196.048.289 byte tại 32.017 mục được kiểm kê. Xem `xl08-scale-100gb.log`. Publication và kết quả oracle còn đang chờ.
+
 Lệnh tái lập chạy trong worktree Maps trên Windows với thư mục fixture đã
 đóng gói `mce4d.exe` và `state-profile.exe`. Chọn bản sao Git XL00 đã có
 `source-oracle.ndjson` cùng cấp với thư mục `repo`. Chọn dung lượng từ
@@ -434,3 +436,4 @@ go test -timeout 6h30m -count=1 -v ./tests/integration -run '^TestWindowsLargeRe
 | 25/11/2026 | XL09 | DONE | Hai package trong fixture khớp dựng sạch khi đổi dependency. Hai tệp Vittrade khớp byte Git, có 17 ký hiệu và 18 quan hệ. | `xl09-dart-receipt.json` |
 | 25/11/2026 | XL10 | TODO | Diễn tập sẵn rollback và cache rebuild bằng hai binary. Năm ca native đạt, chờ số đo XL08 trước khi chốt. | `xl10-recovery-receipt.json` |
 | 25/11/2026 | XL08 | DOING | Git tạo fixture 100 GB và xác minh cây với 110.648 tệp sinh. | Chờ quota, resume và xác minh toàn kho. |
+| 25/11/2026 | XL08 | DOING | Quota từ chối trước lô đầu. Đã dừng và chạy tiếp đúng job, staged hơn 25 GB. | `xl08-scale-100gb.log` |
