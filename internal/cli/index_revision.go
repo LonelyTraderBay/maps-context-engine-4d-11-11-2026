@@ -23,6 +23,7 @@ type RevisionIndexProgress struct {
 	EnumeratedFiles, IndexedFiles, IndexedBytes int64
 	GitShadowBytes, GitTreeBytes                int64
 	BlobReads, BlobBytes                        int64
+	InventoryMs, SourceMs, StoreMs              int64
 }
 
 type RunRevisionIndex func(context.Context, RevisionIndexRequest, func(RevisionIndexProgress) error) error
@@ -49,7 +50,8 @@ func runRevisionIndex(ctx context.Context, args []string, config string, stderr 
 	progress := func(value RevisionIndexProgress) error {
 		if published || !model.ValidDigest(value.JobID) || value.Revision != oid ||
 			value.IndexedFiles < 0 || value.EnumeratedFiles < value.IndexedFiles || value.IndexedBytes < 0 ||
-			value.GitShadowBytes < 0 || value.GitTreeBytes < 0 || value.BlobReads < 0 || value.BlobBytes < 0 {
+			value.GitShadowBytes < 0 || value.GitTreeBytes < 0 || value.BlobReads < 0 || value.BlobBytes < 0 ||
+			value.InventoryMs < 0 || value.SourceMs < 0 || value.StoreMs < 0 {
 			return errors.New("invalid revision index progress")
 		}
 		switch value.Phase {
@@ -72,9 +74,10 @@ func runRevisionIndex(ctx context.Context, args []string, config string, stderr 
 		if value.Phase == "published" {
 			extra = " generation=" + value.GenerationID + ", text indexed, semantic unavailable"
 		}
-		_, err := fmt.Fprintf(stderr, "mce4d: revision=%s job=%s phase=%s enumerated=%d indexed=%d bytes=%d inventory_remaining=%s git_shadow_bytes=%d git_tree_bytes=%d blob_reads=%d blob_bytes=%d%s\n",
+		_, err := fmt.Fprintf(stderr, "mce4d: revision=%s job=%s phase=%s enumerated=%d indexed=%d bytes=%d inventory_remaining=%s git_shadow_bytes=%d git_tree_bytes=%d blob_reads=%d blob_bytes=%d inventory_ms=%d source_ms=%d store_ms=%d%s\n",
 			value.Revision, value.JobID, value.Phase, value.EnumeratedFiles, value.IndexedFiles, value.IndexedBytes, remaining,
-			value.GitShadowBytes, value.GitTreeBytes, value.BlobReads, value.BlobBytes, extra)
+			value.GitShadowBytes, value.GitTreeBytes, value.BlobReads, value.BlobBytes,
+			value.InventoryMs, value.SourceMs, value.StoreMs, extra)
 		published = err == nil && value.Phase == "published"
 		return err
 	}

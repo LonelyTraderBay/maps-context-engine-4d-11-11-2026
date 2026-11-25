@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **6/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **7/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -22,8 +22,8 @@
 | 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DONE | `xl03-owner-receipt.json` |
 | 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DONE | `xl04-product-receipt.json` |
 | 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DONE | `xl05-incremental-receipt.json` |
-| 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DOING | Chuẩn bị fixture và phép đo pilot |
-| 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | TODO | — |
+| 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | DONE | `xl06-pilot-1gb-receipt.json`, `xl06-10gb-receipt.json` |
+| 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | DOING | Đo lại RSS và kiểm tra đường truy vấn dùng FTS5 |
 | 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | TODO | — |
 | 10 | XL09 | Nghiệm thu phân tích ngữ nghĩa Dart trên scope có chứng minh | XL05. Ưu tiên sau XL08 | TODO | — |
 | 11 | XL10 | Bàn giao, tài liệu giới hạn đã đo và phương án khôi phục | XL08. Ghi kết quả XL09 riêng | TODO | — |
@@ -269,12 +269,22 @@ Cập nhật dùng lại 4.092 tệp. Bản sao Git tạm vẫn là 220.621.134 
 
 **Nơi làm việc** — [harness fixture](../../../tools/bench/scale_fixture.py), [đo quy mô](../../../tools/bench/README.md), [quy tắc ổ đĩa](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-- [ ] Mở rộng harness với fixture có seed tái lập, phân bố kích thước tệp và nội dung đa dạng, có oracle danh mục, hash và từ khóa. Dùng một tải **trên 1.000.000 dòng vật lý**, một tải **ít nhất 1.000.000.000 byte** và một tải **ít nhất 10.000.000.000 byte**. Dữ liệu phải được Git commit thực và có nội dung văn bản đa dạng. Ghi kích cỡ đã giải nén, byte vật lý và byte nguồn duy nhất để giải thích ảnh hưởng của dedup và nén.
-- [ ] Chạy pilot 1 GB rồi tính budget trên mỗi ổ trước mốc 10 GB. Tách đĩa đang dùng khỏi phần phát sinh đỉnh. Với từng volume, lượng cần có thêm gồm nguồn mới, index đang xây, WAL/scratch, bản phục hồi phát sinh và log, cộng phần job khác đã giữ và dung lượng dự phòng. Preflight đọc được dung lượng và đủ các phần này mới chạy tải nặng. Ghi rõ cold trên store mới, trạng thái cache hệ điều hành, warm, no-op, sửa một tệp, concurrent query, branch switch và pause/resume.
-- [ ] Đo theo từng pha inventory, hash, ghi nguồn/FTS, publish/checkpoint, truy vấn. Lấy ít nhất 30 lượt truy vấn warm đại diện trên mỗi cấu hình đo p95. Ghi p50/p95, số thành công trên tổng lần gọi và các lỗi/timeout/hủy. Báo latency theo nhóm trạng thái và giữ phép đo cold riêng. Ghi peak RSS cả cây tiến trình, I/O đọc/ghi, WAL/ảnh phục hồi đỉnh và dung lượng trên từng volume. Ghim chính sách cache, mức đồng thời và khoảng lấy mẫu tài nguyên trong receipt.
-- [ ] So kết quả với mục tiêu XL00. Chỉ ra nút thắt có bằng chứng và ước tính ngân sách cho 30 GB và 100 GB dựa trên số đo, tách phần tăng theo byte và theo số tệp.
+- [x] Mở rộng harness với fixture có seed tái lập, phân bố kích thước tệp và nội dung đa dạng, có oracle danh mục, hash và từ khóa. Dùng một tải **trên 1.000.000 dòng vật lý**, một tải **ít nhất 1.000.000.000 byte** và một tải **ít nhất 10.000.000.000 byte**. Dữ liệu phải được Git commit thực và có nội dung văn bản đa dạng. Ghi kích cỡ đã giải nén, byte vật lý và byte nguồn duy nhất để giải thích ảnh hưởng của dedup và nén.
+- [x] Chạy pilot 1 GB rồi tính budget trên mỗi ổ trước mốc 10 GB. Tách đĩa đang dùng khỏi phần phát sinh đỉnh. Với từng volume, lượng cần có thêm gồm nguồn mới, index đang xây, WAL/scratch, bản phục hồi phát sinh và log, cộng phần job khác đã giữ và dung lượng dự phòng. Preflight đọc được dung lượng và đủ các phần này mới chạy tải nặng. Ghi rõ cold trên store mới, trạng thái cache hệ điều hành, warm, no-op, sửa một tệp, concurrent query, branch switch và pause/resume.
+- [x] Đo theo từng pha inventory, hash, ghi nguồn/FTS, publish/checkpoint, truy vấn. Lấy ít nhất 30 lượt truy vấn warm đại diện trên mỗi cấu hình đo p95. Ghi p50/p95, số thành công trên tổng lần gọi và các lỗi/timeout/hủy. Báo latency theo nhóm trạng thái và giữ phép đo cold riêng. Ghi peak RSS cả cây tiến trình, I/O đọc/ghi, WAL/ảnh phục hồi đỉnh và dung lượng trên từng volume. Ghim chính sách cache, mức đồng thời và khoảng lấy mẫu tài nguyên trong receipt.
+- [x] So kết quả với mục tiêu XL00. Chỉ ra nút thắt có bằng chứng và ước tính ngân sách cho 30 GB và 100 GB dựa trên số đo, tách phần tăng theo byte và theo số tệp.
 
 **Qua bước khi** — Đạt kiểm đủ nội dung ở các mốc, hoặc ghi nguyên nhân và đặt `BLOCKED` khi chưa thể vượt. Có đủ chứng cứ để quyết định một kho hay tách vật lý.
+
+**Kết quả chạy thử harness trước pilot** — `xl06-preview-receipt.json` xác nhận Windows đã công bố 68.497.998 byte nguồn tại 4.219 mục, gồm 32.000.000 byte tạo từ seed `250611` trên một clone của bản sao Vittrade. Tất cả mục và hash thuộc scope khớp oracle. Xây store mới 5,62 giây, RSS cây tiến trình đỉnh 314.269.696 byte, WAL đỉnh 13.933.872 byte. No-op 182 ms, giữ generation. Ca dò từ khóa hoàn thành 30/30 nhưng p95 **9,55 giây** qua 17 trang mỗi truy vấn, vượt mục tiêu 2 giây. Đây là ca thử harness, nhỏ hơn các mốc nghiệm thu 1 GB và 10 GB.
+
+**Pilot 1 GB** — `xl06-pilot-1gb-receipt.json` xác nhận 1.036.497.998 byte nguồn trong 5.290 mục trên Windows/NTFS, gồm 1.000.000.000 byte sinh ở 1.108 tệp với 4.310.151 dòng vật lý. Khác biệt oracle ở revision gốc và revision sửa một tệp đều bằng 0. Nạp store mới mất 58,92 giây với cache hệ điều hành giữ nguyên, RSS cây tiến trình đỉnh 448.602.112 byte và WAL đỉnh 14.844.392 byte. Tạm dừng sau 96 đường dẫn, truy vấn đọc đúng generation trước, rồi CLI tiếp tục đúng job trong 4,78 giây. No-op 193 ms và chuyển về revision cha đã có kho 210 ms. Truy vấn đạt 30/30, p50 11,08 giây và p95 14,01 giây qua 17–23 trang. Số I/O kernel quan sát được là 13,11 GB đọc và 8,84 GB ghi, có thể gồm I/O qua cache.
+
+**Ngân sách lượt 10 GB** — Pilot dùng thêm tối đa 4.707.762.176 byte trên volume `C:` từ lúc bắt đầu tạo fixture đến thời điểm đỉnh của lượt index lạnh, gồm cả nguồn, object Git, ảnh SQLite, WAL và scratch. Ước tính thận trọng cho tải x10 lấy 47,1 GB, cộng khoảng 25 GB cho dung lượng tương đương một ảnh khôi phục và làm tròn ngân sách việc chạy lên 90 GB. Giữ thêm 20 GiB dự phòng trên ổ. Go cache, thư mục tạm, fixture, bộ cài và log cùng volume NTFS. Trước lượt 10 GB còn 728.339.382.272 byte. Lượt thử dừng nếu dung lượng vượt ngân sách hoặc chạm dự phòng. Ước tính ở 30/100 GB cần dựa trên kết quả đo tiếp theo.
+
+**Lượt 10 GB** — Log `xl06-scale-10gb.log` đã xác minh 10.036.497.998 byte nguồn, 15.158 tệp văn bản trong 15.247 mục, ở cùng một revision. Tệp sinh riêng có 43.090.069 dòng vật lý. Nạp lạnh 12 phút 51 giây, lượng dùng thêm trên volume ở đỉnh khoảng 39,50 GB từ đầu lượt, riêng trạng thái Maps đỉnh 25,50 GB và WAL đỉnh khoảng 16,39 MB. RSS toàn cây tiến trình đạt 2.967.162.880 byte, vượt mục tiêu 2 GiB. Git đã sao vào scratch 2.902.576.932 byte object. Tạm dừng, đọc generation cũ, tiếp tục và so oracle của revision chỉnh sửa đều đã qua. Cập nhật sau khi dừng mất 26,59 giây kể từ lúc chạy tiếp. CLI trả 30/30 truy vấn đúng, p50 32,66 giây, p95 59,64 giây, qua 17–77 trang. Nút thắt đã đo là độ trễ dò toàn bộ nguồn và RSS khi đọc pack lớn. Ca ngân sách 900 GB bị từ chối trước khi tạo fixture. Tác động của giới hạn ánh xạ pack và đường tìm kiếm mới thuộc XL07.
+
+**Ước tính từ hai mốc** — Với phân bố nguồn của fixture, nội suy tuyến tính theo dung lượng tăng thêm khoảng 3,87 byte trên ổ cho mỗi byte nguồn và khoảng 79 giây nạp lạnh trên mỗi GB tăng thêm. Dự báo ngoài vùng đã đo là khoảng 117 GB đĩa đỉnh và 39 phút nạp ở 30 GB, khoảng 388 GB và 132 phút nạp ở 100 GB. Nếu cần giữ thêm ảnh có kích thước tương đương kho đã niêm phong thì cộng khoảng 67 GB và 224 GB tương ứng, rồi cộng phần dự phòng. Riêng ca sửa cùng một tệp ở hai mốc cho thấy phần state giữ lại chênh trung bình khoảng 496 byte mỗi đường dẫn tăng thêm. Đó là ước lượng phụ thuộc tập dữ liệu và phép đo, cần định lượng riêng bằng tải trên 100.000 tệp. Tỷ lệ nén, RAM, đọc/ghi và chi phí khôi phục cần đo lại ở 30 GB trước khi dùng dự báo để chạy 100 GB.
 
 ## XL07 — Quyết định phân vùng vật lý dựa trên số đo
 
@@ -362,3 +372,8 @@ Cập nhật dùng lại 4.092 tệp. Bản sao Git tạm vẫn là 220.621.134 
 | 25/11/2026 | XL05 | DOING | Bắt đầu kiểm sai khác giữa hai revision và lượng ghi khi chỉ sửa một tệp. | Tích hợp tái sử dụng nguồn và so cold rebuild. |
 | 25/11/2026 | XL05 | DONE | Native hai bản sao khớp rebuild ở 4.182 mục. No-op giữ generation và không đọc Git. | xl05-incremental-receipt.json |
 | 25/11/2026 | XL06 | DOING | Bắt đầu chuẩn bị nguồn sinh có seed và oracle cho pilot 1 GB. | Đo theo volume và so lại danh mục. |
+| 25/11/2026 | XL06 | DOING | Chạy thử harness qua oracle. 30/30 truy vấn đúng, p95 9,55 giây ở 68,5 MB. | Pilot 1 GB cần đo đầy đủ và xác nhận nút thắt. |
+| 25/11/2026 | XL06 | DOING | Pilot qua oracle trên 1,036 GB và 4,31 triệu dòng vật lý. Dừng, đọc đồng thời và tiếp tục đúng job. | Thu nốt 30 truy vấn và lập ngân sách cho 10 GB. |
+| 25/11/2026 | XL06 | DOING | Pilot 1 GB hoàn thành 30/30 truy vấn, p95 14,01 giây. Preflight cho lượt 10 GB đạt. | `xl06-pilot-1gb-receipt.json`, `xl06-scale-10gb.log` |
+| 25/11/2026 | XL06 | DONE | 1 GB và 10 GB khớp oracle. 10 GB đạt 30/30 truy vấn, vượt mục tiêu p95 và RAM. | `xl06-10gb-receipt.json` |
+| 25/11/2026 | XL07 | DOING | Kiểm kích thước cửa sổ Git và đường đọc FTS trước khi quyết định kho vật lý. | So lại đúng dữ liệu, thời gian và RAM sau thay đổi. |

@@ -11,6 +11,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
@@ -30,8 +31,9 @@ type RevisionCaptureInput struct {
 }
 
 type RevisionCaptureProgress struct {
-	InventoryComplete                 bool
-	Entries, SourceFiles, SourceBytes int64
+	InventoryComplete                    bool
+	Entries, SourceFiles, SourceBytes    int64
+	InventoryTime, SourceTime, WriteTime time.Duration
 }
 
 var errRevisionLFSContent = errors.New("Git LFS object content is unavailable")
@@ -57,15 +59,21 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 	}
 	batch := RevisionStageBatch{Number: 1}
 	pressure := 0
+	var inventoryTime, sourceTime, writeTime time.Duration
 	flush := func(done bool) error {
 		batch.Complete = done
+		start := time.Now()
 		if err := s.CommitBatch(ctx, batch); err != nil {
 			return err
 		}
+		writeTime += time.Since(start)
 		batch = RevisionStageBatch{Number: batch.Number + 1}
 		pressure = 0
 		if input.Progress != nil {
-			return input.Progress(RevisionCaptureProgress{done, manifest.Entries, manifest.SourceFiles, manifest.SourceBytes})
+			return input.Progress(RevisionCaptureProgress{
+				InventoryComplete: done, Entries: manifest.Entries, SourceFiles: manifest.SourceFiles, SourceBytes: manifest.SourceBytes,
+				InventoryTime: inventoryTime, SourceTime: sourceTime, WriteTime: writeTime,
+			})
 		}
 		return nil
 	}
@@ -80,12 +88,16 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 		return nil
 	}
 	for {
+		start := time.Now()
 		page, err := tree.ReadPage(ctx, 128)
+		inventoryTime += time.Since(start)
 		if err != nil {
 			return RevisionManifest{}, err
 		}
 		for _, entry := range page.Entries {
+			start, beforeWrite := time.Now(), writeTime
 			item, err := captureRevisionEntry(ctx, input, scanner, entry, add)
+			sourceTime += time.Since(start) - (writeTime - beforeWrite)
 			if err != nil {
 				return RevisionManifest{}, err
 			}

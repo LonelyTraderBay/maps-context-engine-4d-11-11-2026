@@ -21,6 +21,7 @@ type NativeRevisionProgress struct {
 	EnumeratedFiles, IndexedFiles, IndexedBytes int64
 	GitShadowBytes, GitTreeBytes                int64
 	BlobReads, BlobBytes                        int64
+	InventoryMs, SourceMs, StoreMs              int64
 }
 
 type revisionCountedReader struct {
@@ -70,10 +71,14 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 	}
 	request := sqlite.WindowsRevisionRequest{Installation: installation, Worktree: worktree, Profile: profile, Revision: revision, MaxDatabaseBytes: budget}
 	var shadowBytes, treeBytes, blobReads, blobBytes int64
+	var timing index.RevisionCaptureProgress
 	publication, err := sqlite.RunWindowsRevisionPublication(indexCtx, request, func(scope sqlite.WindowsRevisionBuildScope) (manifest index.RevisionManifest, err error) {
 		maxFile := int(min(scope.SourceMaxFileBytes, scope.Binding.Policy.MaxFileBytes))
 		err = scope.WithGit(indexCtx, budget, func(input sqlite.WindowsRevisionGit) error {
 			shadowBytes = input.ShadowBytes
+			if err := progress(NativeRevisionProgress{JobID: scope.Digest, Revision: revision, Phase: "inventory", GitShadowBytes: shadowBytes}); err != nil {
+				return err
+			}
 			open := func(ctx context.Context, oid string) (io.ReadCloser, error) {
 				blob, err := input.OpenObject(ctx, oid)
 				if err != nil {
@@ -93,13 +98,15 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 				Tree: revisionCountedReader{input.Tree, &treeBytes}, Open: open, Proof: input.Proof,
 				MaxFileBytes: maxFile, Authorize: scope.Check, FinishTree: input.FinishTree, Reuse: reuse,
 				Progress: func(p index.RevisionCaptureProgress) error {
+					timing = p
 					phase := "staging"
 					if p.InventoryComplete {
 						phase = "sealing"
 					}
 					return progress(NativeRevisionProgress{JobID: scope.Digest, Revision: revision, Phase: phase, InventoryComplete: p.InventoryComplete,
 						EnumeratedFiles: p.Entries, IndexedFiles: p.SourceFiles, IndexedBytes: p.SourceBytes,
-						GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes})
+						GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes,
+						InventoryMs: p.InventoryTime.Milliseconds(), SourceMs: p.SourceTime.Milliseconds(), StoreMs: p.WriteTime.Milliseconds()})
 				},
 			})
 			return captureErr
@@ -121,5 +128,6 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 	return progress(NativeRevisionProgress{JobID: publication.Job, Revision: publication.Revision, Phase: "published",
 		GenerationID: publication.Generation, InventoryComplete: true, EnumeratedFiles: publication.Manifest.Entries,
 		IndexedFiles: publication.Manifest.SourceFiles, IndexedBytes: publication.Manifest.SourceBytes,
-		GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes})
+		GitShadowBytes: shadowBytes, GitTreeBytes: treeBytes, BlobReads: blobReads, BlobBytes: blobBytes,
+		InventoryMs: timing.InventoryTime.Milliseconds(), SourceMs: timing.SourceTime.Milliseconds(), StoreMs: timing.WriteTime.Milliseconds()})
 }

@@ -179,3 +179,47 @@ The `bench-context` fixture measures first-page delivery and token-bound
 live validation over a persistent MCP session. A paginated first page
 keeps its reported pending count. Its timings use a distinct workload
 and transport from the repeated native CLI samples.
+
+## Windows native Git revision scale
+
+`TestWindowsLargeRevisionScale` prepares a separate local clone of the
+registered Vittrade trial copy and adds deterministic Dart text with seed
+`250611`. It checks the generated paths, object IDs and lengths against
+`git ls-tree` before indexing. After publication it compares every inventory
+row and admitted SHA-256 with the generated oracle and the trial copy's
+independent oracle. The input copy is used only for reading.
+
+Use packaged `mce4d.exe` and `state-profile.exe`, the explicitly approved
+Git for Windows executable, and the isolated XL00 trial. Supply the
+target size and additional volume budget in bytes. The workload, Go caches,
+logs, packages and temporary state require a capacity check on their actual
+volumes. The test guards the volume shared by the trial, package and OS temp
+directories, with a 20 GiB reserve for this Windows benchmark configuration.
+Use the smaller scale run to estimate the budget for the next run.
+
+~~~powershell
+$env:MCE4D_WIN_PACKAGE_FIXTURE = 'C:\owned\run\bin'
+$env:MCE4D_XL04_CLI_COPY = 'C:\owned\20261125-xl00-<id>\repo'
+$env:MCE4D_XL04_GIT = 'C:\Program Files\Git\ucrt64\bin\git.exe'
+$env:MCE4D_XL06_DECIMAL_BYTES = '1000000000'
+$env:MCE4D_XL06_VOLUME_BUDGET = '12000000000'
+go test -timeout 25m -count=1 -v ./tests/integration -run '^TestWindowsLargeRevisionScale$'
+~~~
+
+The test records an empty-store build with OS caches left in place,
+published-generation no-op, a one-file update paused after a committed batch,
+concurrent status before resuming and a switch back to the sealed parent.
+Warm CLI measurements cover end-to-end time to the verified first match
+or enumeration completion for a miss, including all intermediate pages.
+For inputs of at least 1 GB, the distribution uses 24 unique markers across
+the fixture, three first matches for a shared string and three misses.
+Sampled RSS is the maximum sum of working sets of the CLI and its
+descendants, and sampled I/O is a lower bound. Samples are spaced 200 ms
+apart. Cold and warm describe the store and query sequence, respectively.
+The operating-system page cache is left in place throughout.
+
+Set `MCE4D_XL06_CAPTURE_ONLY=1` for a follow-up capture or RSS comparison.
+That run validates the published inventory and skips update and query
+measurements. The phase diagnostics separate Git tree parsing, source
+verification, staging transactions and final sealing. Transaction totals
+include the database's read-back verification and FTS writes.

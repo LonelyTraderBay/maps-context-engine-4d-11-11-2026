@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -36,7 +37,7 @@ func revisionDiskFree(path string) (uint64, error) {
 	return available, err
 }
 
-func measureRevisionCommand(ctx context.Context, statePath string, reserve uint64, cmd *exec.Cmd) ([]byte, revisionResources, error) {
+func measureRevisionCommand(ctx context.Context, statePath string, reserve uint64, cmd *exec.Cmd, progress ...io.Writer) ([]byte, revisionResources, error) {
 	var out revisionResources
 	var err error
 	out.FreeBefore, err = revisionDiskFree(statePath)
@@ -45,7 +46,8 @@ func measureRevisionCommand(ctx context.Context, statePath string, reserve uint6
 	}
 	out.MinFree = out.FreeBefore
 	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
+	writer := io.MultiWriter(append([]io.Writer{&output}, progress...)...)
+	cmd.Stdout, cmd.Stderr = writer, writer
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, out, err
@@ -89,11 +91,13 @@ func measureRevisionCommand(ctx context.Context, statePath string, reserve uint6
 		case <-timer.C:
 			if err := sample(); err != nil {
 				_ = cmd.Process.Kill()
-				return nil, out, errors.Join(err, <-done)
+				waitErr := <-done
+				return output.Bytes(), out, errors.Join(err, waitErr)
 			}
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()
-			return nil, out, errors.Join(ctx.Err(), <-done)
+			waitErr := <-done
+			return output.Bytes(), out, errors.Join(ctx.Err(), waitErr)
 		}
 	}
 }
