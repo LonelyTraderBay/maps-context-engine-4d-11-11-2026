@@ -13,6 +13,7 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/ports"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/records"
 )
 
 type WindowsRevisionRequest struct {
@@ -26,12 +27,18 @@ type WindowsRevisionBuildScope struct {
 	LinkedGit, Digest string
 	Check             func(context.Context, string) error
 	Stage             *index.RevisionStage
+	WithGit           func(context.Context, int64, func(WindowsRevisionGit) error) error
 }
 
+var ErrRevisionStale = errors.New("revision publication belongs to an older scope")
+
 type WindowsRevisionPublication struct {
+	Job                  string
 	Revision, Generation string
 	Manifest             index.RevisionManifest
 	Reused               bool
+	Scope                model.ScopeVector
+	MaxOutputBytes       int64
 }
 
 type WindowsRevisionReadVolume struct {
@@ -162,6 +169,9 @@ func runWindowsRevisionPublication(ctx context.Context, req WindowsRevisionReque
 				return nil
 			}
 			input := WindowsRevisionBuildScope{Binding: binding, Target: target, CommonGit: common, LinkedGit: linked, Check: check}
+			input.WithGit = func(ctx context.Context, budget int64, use func(WindowsRevisionGit) error) error {
+				return o.withWindowsRevisionGit(ctx, binding.Policy, common, req.Revision, budget, confirm, use)
+			}
 			return scope.publish(ctx, req, confirm, input, build, boundary)
 		})
 }
@@ -262,7 +272,7 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 			return out, err
 		}
 	}
-	return WindowsRevisionPublication{Revision: next.Revision, Generation: next.Generation, Manifest: next.Manifest, Reused: reused}, nil
+	return WindowsRevisionPublication{Job: next.Binding, Revision: next.Revision, Generation: next.Generation, Manifest: next.Manifest, Reused: reused}, nil
 }
 
 func (h windowsRevisionHead) proof() windowsRevisionDatabaseProof {
@@ -300,7 +310,7 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 		return out, os.ErrNotExist
 	}
 	if !s.matches(head) {
-		return out, ErrProfileDenied
+		return out, errors.Join(ErrProfileDenied, ErrRevisionStale)
 	}
 	job, err := windowsRevisionFolder(ctx, folder, "job-"+head.Binding, folder.acl, false)
 	if err != nil {
@@ -334,12 +344,42 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 		return out, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, verified.close()) }()
-	publication := WindowsRevisionPublication{Revision: head.Revision, Generation: head.Generation, Manifest: head.Manifest}
+	record, err := pools.openRevisionRecords(ctx)
+	if err != nil {
+		return out, err
+	}
+	member := model.ScopeMember{WorktreeID: head.Worktree, ProfileID: head.Profile, GenerationID: head.Generation,
+		SnapshotDigest: head.Manifest.Digest, PolicyDigest: head.Policy, PolicyEpoch: head.PolicyEpoch, BindingRevision: head.BindingRevision,
+		IndexIncarnation: head.IndexIncarnation, RecordsIncarnation: record.Identity.Incarnation, RecordEpoch: record.RecordEpoch}
+	vector := model.ScopeVector{Kind: "single", Members: []model.ScopeMember{member}, CatalogIncarnation: head.CatalogIncarnation, UnavailableMembers: []model.MemberUnavailable{}}
+	vector.VectorDigest, err = model.ComputeScopeVectorDigest(vector, 32768)
+	if err != nil {
+		return out, err
+	}
+	publication := WindowsRevisionPublication{Job: head.Binding, Revision: head.Revision, Generation: head.Generation, Manifest: head.Manifest,
+		Scope: vector, MaxOutputBytes: s.Binding.Policy.MaxOutputBytes}
 	if err := use(publication, verified.RevisionStage); err != nil {
 		return out, err
 	}
 	if err := check(ctx, ""); err != nil {
 		return out, err
 	}
-	return WindowsRevisionReadVolume{DatabaseBytes: verified.disk.dataBytes, ProofBytes: verified.disk.proofBytes}, nil
+	return WindowsRevisionReadVolume{DatabaseBytes: verified.disk.dataBytes, ProofBytes: verified.disk.proofBytes}, pools.Check(ctx)
+}
+
+func (p *WindowsScopedPools) openRevisionRecords(ctx context.Context) (records.State, error) {
+	db, err := p.openWorktreePool(ctx, p.worktree, "records", p.Summary.RecordsIncarnation, p.worktreeLease)
+	if err != nil {
+		return records.State{}, err
+	}
+	store, err := records.OpenAuthenticatedImage(ctx, db, p.worktree.scope, p.worktreeLease)
+	if err != nil {
+		return records.State{}, err
+	}
+	return store.ReadState(ctx, 100000, func(ctx context.Context, id records.Identity) error {
+		if id.Incarnation != p.Summary.RecordsIncarnation || id.WorktreeID != p.worktree.scope {
+			return ErrProfileDenied
+		}
+		return p.CheckObservationBinding(ctx)
+	})
 }

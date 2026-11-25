@@ -75,6 +75,12 @@ func OpenWindowsScopedPools(ctx context.Context, installation, worktree, profile
 	return openWindowsScopedPools(ctx, installation, worktree, profile, true)
 }
 
+// OpenWindowsRevisionAuthority authenticates the scope for a commit-only
+// reader or writer without opening the legacy index and records.
+func OpenWindowsRevisionAuthority(ctx context.Context, installation, worktree, profile string) (*WindowsScopedPools, error) {
+	return openWindowsScopedPools(ctx, installation, worktree, profile, false)
+}
+
 func openWindowsScopedPools(ctx context.Context, installation, worktree, profile string, includeLegacy bool) (_ *WindowsScopedPools, resultErr error) {
 	if ctx == nil || !validWindowsPreparationRoot(installation) || !model.ValidUUID(worktree) || !model.ValidDigest(profile) {
 		return nil, ErrProfileInput

@@ -64,3 +64,35 @@ func TestWindowsImmutableRegularDeniesConcurrentWriters(t *testing.T) {
 		_ = writer.Close()
 	}
 }
+
+func TestApprovedWindowsToolPinsHardLinkedExecutable(t *testing.T) {
+	base := t.TempDir()
+	name := filepath.Join(base, "tool.exe")
+	alias := filepath.Join(base, "alias.exe")
+	if err := os.WriteFile(name, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(name, alias); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if f, err := root.OpenImmutableRegular("tool.exe"); !errors.Is(err, ErrHardLinked) {
+		if f != nil {
+			_ = f.Close()
+		}
+		t.Fatalf("source path accepted hardlink: %v", err)
+	}
+	pinned, err := root.OpenImmutableExecutable("tool.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	if f, err := os.OpenFile(alias, os.O_WRONLY, 0); err == nil {
+		_ = f.Close()
+		t.Fatal("writer admitted through a hard link")
+	}
+}

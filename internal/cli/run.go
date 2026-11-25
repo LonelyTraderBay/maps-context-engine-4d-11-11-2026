@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ type Dependencies struct {
 	CacheProfile        func(context.Context, string, string) (string, error)
 	RenderBenchmark     func(context.Context, []byte) ([]byte, error)
 	Index               RunIndex
+	IndexRevision       RunRevisionIndex
 	LocalInventory      bool
 	StoreGC             RunStoreGC
 	StoreBackup         RunStoreBackup
@@ -103,6 +105,9 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr
 			}
 			text = strings.Replace(text, repoLine, repoLine+commands, 1)
 			text += "Index progress goes to stderr. Source is read-only.\n"
+		}
+		if deps.IndexRevision != nil {
+			text += "  mce4d index --worktree-id <id> --profile-id <id> --revision <full-commit-oid>\n"
 		}
 		if deps.StoreGC != nil {
 			text += "  mce4d store gc --worktree-id <id> --profile-id <id> [--report-only | --apply --confirm]\nGC defaults to a read-only report; each applied generation is a separate transaction.\n"
@@ -345,6 +350,9 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr
 		return 0
 	}
 	if len(args) > 0 && (args[0] == "index" || args[0] == "watch") {
+		if slices.Contains(args[1:], "--revision") {
+			return runRevisionIndex(ctx, args, configPath, stderr, deps.IndexRevision)
+		}
 		return runIndex(ctx, args, configPath, stderr, deps.Index)
 	}
 	if len(args) == 4 && args[0] == "query" && args[2] == "--input-json" {

@@ -10,7 +10,7 @@
 
 **Nguồn chuẩn** — [S08 về kiểm kê và công bố](../../../Maps-Context-Engine-4D_SPEC.md#L556) · [S27 về độ mới, phân vùng và quy mô](../../../Maps-Context-Engine-4D_SPEC.md#L4037) · [Vận hành kho](../../STORE_MAINTENANCE.md) · [Quy tắc tài nguyên](../../AI_RULES_STORAGE_SUPPLEMENT.md).
 
-**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **4/11** và nghiệm thu 100 GB **NOT_RUN**.
+**Phiên bản kế hoạch** — 1.2, 25/11/2026. Mã Maps được đối chiếu ở `165353e`. Bắt đầu tại [XL00](#xl00--đo-baseline-và-xác-lập-ngân-sách). Baseline lịch sử dùng để tái lập. Tiến độ triển khai **5/11** và nghiệm thu 100 GB **NOT_RUN**.
 
 ## Bảng theo dõi
 
@@ -20,8 +20,8 @@
 | 2 | XL01 | Kiểm kê theo revision và kiểm chứng byte nguồn | XL00 | DONE | Biên nhận XL01 trong mục bên dưới |
 | 3 | XL02 | Lập index văn bản theo lô và tiếp tục sau gián đoạn | XL01 | DONE | Biên nhận XL02 trong mục bên dưới |
 | 4 | XL03 | Công bố nguyên tử, phục hồi và dọn dữ liệu dẫn xuất | XL02 | DONE | `xl03-owner-receipt.json` |
-| 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DOING | — |
-| 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | TODO | — |
+| 5 | XL04 | Tra cứu đúng revision qua giao tiếp thật, nghiệm thu Vittrade | XL03 | DONE | `xl04-product-receipt.json` |
+| 6 | XL05 | Cập nhật tăng dần và kiểm chứng độ mới | XL04 | DOING | — |
 | 7 | XL06 | Đo 1 GB, trên một triệu dòng và 10 GB | XL05 | TODO | — |
 | 8 | XL07 | Quyết định phân vùng vật lý dựa trên số đo | XL06 | TODO | — |
 | 9 | XL08 | Đo 30 GB và nghiệm thu văn bản ở 100 GB | XL07 | TODO | — |
@@ -228,13 +228,20 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 
 **Nơi làm việc** — [CLI query](../../../internal/cli/query.go), [đọc nguồn đã publish](../../../internal/store/sqlite/index/read_published.go), [Explorer](../../../internal/compose/explorer.go), [fixture giao tiếp](../../../tests/acceptance/README.md).
 
-- [ ] Nối opt-in `index --revision` qua CLI bình thường. Thêm `TestIndexRevisionCommand` trong `internal/cli/index_revision_test.go` kiểm cờ hợp lệ/sai, mã thoát, job lặp lại, bộ đếm hơn 100.000 và các lệnh cũ. Chạy `go test -count=1 -v ./internal/cli -run '^TestIndexRevisionCommand$'`. Kiểm report số mục còn lại là chưa biết khi inventory chưa hoàn tất. Số tệp đã xử lý và độ phủ văn bản/ngữ nghĩa theo hợp đồng trên.
-- [ ] Thêm `TestLargeQueryUsesPublishedRevision` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm CLI/MCP/Explorer mở cùng source range, hash và revision. Kiểm cursor qua nhiều trang với nhiều kết quả cùng tên/cùng đường dẫn, cursor cũ sau đổi generation, cursor hết hạn, policy đổi và câu hỏi vượt ngân sách trả về. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryUsesPublishedRevision$'` trên Windows với fixture đóng gói của XL00.
-- [ ] Chạy Vittrade ở commit đã ghim. Dùng bộ chuẩn độc lập đối chiếu 4.182 đường dẫn, 3.624 tệp Dart và 26.193.162 byte Dart. Ghi lý do nếu policy chặn tệp nào. Mục tiêu 100% của bài thử yêu cầu toàn bộ Dart trong commit được phép, đã đọc và kiểm hash.
-- [ ] Dùng probe CLI với body `{"mode":"text","query":"maps_xl_marker","limit":20}` qua `query locate --input-json -` và truy vấn MCP tương đương. Đặt marker biết trước trong fixture dùng một file nhiều trang và trong ít nhất hai file khác nhau. Đối chiếu số trang, đường dẫn, revision, hash, offset và thứ tự. Sau đó xác minh trên mã thường, mã Dart sinh tự động đã commit, nguồn sâu trong cây thư mục, nguồn cuối tệp, tên Unicode và cả tệp đã loại. [Locate request v1](../../../internal/model/requests.go#L20) Đọc trực tiếp từ CLI/MCP qua `status` và `locate` rồi mở kết quả trong Explorer dùng index thật. Các màn hình graph báo đúng khi scope chỉ có văn bản. Nếu thiếu môi trường Explorer, ghi bước chưa đủ bằng chứng cùng đầu vào cần bổ sung.
-- [ ] Chạy `go test ./internal/cli ./internal/mcp ./internal/compose`, rồi lưu log ca đóng gói và bảng kết quả Git đối chiếu.
+- [x] Nối opt-in `index --revision` qua CLI bình thường. Thêm `TestIndexRevisionCommand` trong `internal/cli/index_revision_test.go` kiểm cờ hợp lệ/sai, mã thoát, job lặp lại, bộ đếm hơn 100.000 và các lệnh cũ. Chạy `go test -count=1 -v ./internal/cli -run '^TestIndexRevisionCommand$'`. Kiểm report số mục còn lại là chưa biết khi inventory chưa hoàn tất. Số tệp đã xử lý và độ phủ văn bản/ngữ nghĩa theo hợp đồng trên.
+- [x] Thêm `TestLargeQueryUsesPublishedRevision` trong `tests/integration/platform_large_revision_windows_test.go`. Kiểm CLI/MCP/Explorer mở cùng source range, hash và revision. Kiểm cursor qua nhiều trang với nhiều kết quả cùng tên/cùng đường dẫn, cursor cũ sau đổi generation, cursor hết hạn, policy đổi và câu hỏi vượt ngân sách trả về. Chạy `go test -count=1 -v ./tests/integration -run '^TestLargeQueryUsesPublishedRevision$'` trên Windows với fixture đóng gói của XL00.
+- [x] Chạy Vittrade ở commit đã ghim. Dùng bộ chuẩn độc lập đối chiếu 4.182 đường dẫn, 3.624 tệp Dart và 26.193.162 byte Dart. Ghi lý do nếu policy chặn tệp nào. Mục tiêu 100% của bài thử yêu cầu toàn bộ Dart trong commit được phép, đã đọc và kiểm hash.
+- [x] Dùng probe CLI với body `{"mode":"text","query":"maps_xl_marker","limit":20}` qua `query locate --input-json -` và truy vấn MCP tương đương. Đặt marker biết trước trong fixture dùng một file nhiều trang và trong ít nhất hai file khác nhau. Đối chiếu số trang, đường dẫn, revision, hash, offset và thứ tự. Sau đó xác minh trên mã thường, mã Dart sinh tự động đã commit, nguồn sâu trong cây thư mục, nguồn cuối tệp, tên Unicode và cả tệp đã loại. [Locate request v1](../../../internal/model/requests.go#L20) Đọc trực tiếp từ CLI/MCP qua `status` và `locate` rồi mở kết quả trong Explorer dùng index thật. Các màn hình graph báo đúng khi scope chỉ có văn bản. Nếu thiếu môi trường Explorer, ghi bước chưa đủ bằng chứng cùng đầu vào cần bổ sung.
+- [x] Chạy `go test ./internal/cli ./internal/mcp ./internal/compose`, rồi lưu log ca đóng gói và bảng kết quả Git đối chiếu.
 
 **Qua bước khi** — Vittrade có generation publish được và truy vấn thực thành công. Báo số tệp/byte/hash và từng lý do thiếu. Chỉ đạt mục tiêu đủ mã Dart khi 3.624/3.624 tệp đúng hash, 0 tệp Dart hợp lệ bị bỏ qua, truy vấn đúng nguồn.
+
+**Nghiệm thu XL04 · 25/11/2026** — `PASS` trên Windows cho đường đọc và công bố văn bản trong phạm vi policy đã duyệt. Mục tiêu tuyệt đối 3.624/3.624 Dart vẫn `NOT_MET_POLICY_EXCLUSIONS`.
+
+- **CLI và nguồn Git** — `index --revision` nối owner Windows đã xác thực. Runner Git for Windows phải được policy ghim SHA-256. Git chạy trong AppContainer với object view riêng, không nạp cấu hình, hook hoặc alternates của nguồn. Kiểm SHA-1 của commit trước khi duyệt cây và xác minh SHA-1/SHA-256 khi nhận blob. Ca repo phụ thuộc alternates, quota object view, commit sai, executable thiếu pin và hardlink đến executable đều đã kiểm. SHA-1 ngắn bị từ chối với mã 2, yêu cầu thiếu Git đã duyệt hoặc commit lỗi trả mã 3.
+- **Vittrade** — CLI công bố revision `1814ac67548595121026d86cb02d2d61cdb005af` và chạy lại dùng cùng generation. Oracle độc lập khớp 4.182 mục, 4.093 tệp văn bản, 36.497.998 byte và 0 sai khác trong tập được phép. Dart đạt 3.618 tệp với 26.127.343 byte đã đối chiếu trong tổng 3.624 tệp và 26.193.162 byte. Có 6 tệp bị policy chặn và 83 tệp nhị phân. Kiểm thử dùng bản sao XL00.
+- **Đọc sản phẩm** — CLI và MCP trả cùng revision, đường dẫn, hash và range `[607,620)`. Explorer đóng gói mở đúng đoạn này qua HTTP, từ chối dải vượt ngân sách và trả gap ngữ nghĩa cho graph. Cursor qua nhiều trang hoạt động cả khi đổi tiến trình, hết hiệu lực sau khi active chuyển sang commit cha. TTL của codec đã được kiểm trong bộ Go. Case thứ tự và kết quả lặp giữa các file/chunk dùng fixture Unicode. Tìm kiếm chính xác có budget và cursor, phép đo hiệu năng toàn kho thuộc XL06.
+- **Bằng chứng** — `xl04-product-receipt.json` ghi hash log và giới hạn. Ca `TestLargeQueryUsesPublishedRevision` đạt sau 20,32 giây. `xl04-windows-regression.log` gồm hồi quy owner và đường legacy, chạy 91,809 giây. `go test -count=1 ./...`, `go vet ./...`, `spec_check`, bản Explorer nhúng và 12 ca hợp đồng Explorer đều đạt. Giao diện Explorer được kiểm qua route HTTP đã đóng gói.
 
 ## XL05 — Cập nhật tăng dần và giữ độ mới của dữ liệu
 
@@ -340,4 +347,6 @@ Sau khi đăng ký clone Vittrade đúng commit và có ID, đặt `MCE4D_HOME` 
 | 25/11/2026 | XL02 | DONE | Staging đã kiểm trên bản sao Vittrade. 4.182 mục, tiếp tục ở lô 12, offset mẫu 607. | XL03. |
 | 25/11/2026 | XL03 | DOING | Manifest Vittrade khớp oracle. Đã kiểm đọc theo block, thu hồi quyền trước đổi tên và kết thúc tiến trình hai phía của lần đổi con trỏ. | Nối owner Windows và kiểm chuỗi phục hồi. |
 | 25/11/2026 | XL03 | DONE | Năm ca owner Windows đạt, gồm crash/retry, quota, đổi policy, cận đọc và backup/restore/GC. | XL04. |
-| 25/11/2026 | XL04 | DOING | Bắt đầu với cờ CLI và kiểm nguồn Git đã ghim. | Nối owner với CLI/MCP/Explorer. |
+| 25/11/2026 | XL04 | DOING | Đã kiểm parser, luồng Git có giới hạn và công bố bản sao Vittrade qua fixture owner. | Nối runner Git và CLI/MCP/Explorer. |
+| 25/11/2026 | XL04 | DONE | CLI Git công bố bản sao, đối chiếu đủ 4.182 mục và đọc thống nhất ở CLI/MCP/Explorer HTTP. | XL05. |
+| 25/11/2026 | XL05 | DOING | Bắt đầu kiểm sai khác giữa hai revision và lượng ghi khi chỉ sửa một tệp. | Tích hợp tái sử dụng nguồn và so cold rebuild. |

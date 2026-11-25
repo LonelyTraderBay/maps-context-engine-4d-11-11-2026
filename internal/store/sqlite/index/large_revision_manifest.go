@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
@@ -83,4 +84,56 @@ FROM revision_stage_files ORDER BY entry`)
 	}
 	manifest.Digest = hex.EncodeToString(hash.Sum(nil))
 	return manifest, nil
+}
+
+type RevisionInventoryFile struct {
+	Entry, Bytes            int64
+	Path, SHA256, Exclusion string
+}
+
+// VisitRevisionInventory streams authorized metadata in original capture order.
+// It returns digests and reasons only. A denied path remains redacted.
+func (s *RevisionStage) VisitRevisionInventory(ctx context.Context, use func(RevisionInventoryFile) error) error {
+	if use == nil {
+		return ErrInvalidStore
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		checkpoint, err := s.readCheckpoint(ctx, tx)
+		if err != nil || !checkpoint.Complete {
+			return errors.Join(ErrRevisionStageConflict, err)
+		}
+		rows, err := tx.QueryContext(ctx, `
+SELECT entry,coalesce(path,''),byte_length,coalesce(hash,''),coalesce(exclusion,'')
+FROM revision_stage_files ORDER BY entry`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var previous int64
+		for rows.Next() {
+			var file RevisionInventoryFile
+			if err := rows.Scan(&file.Entry, &file.Path, &file.Bytes, &file.SHA256, &file.Exclusion); err != nil {
+				return err
+			}
+			if file.Entry-1 != previous || file.Entry > checkpoint.CompletedFiles {
+				return ErrRevisionStageConflict
+			}
+			if file.Path != "" {
+				if err := s.authorize(ctx, file.Path); err != nil {
+					return err
+				}
+			}
+			if err := use(file); err != nil {
+				return err
+			}
+			previous = file.Entry
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if previous != checkpoint.CompletedFiles {
+			return ErrRevisionStageConflict
+		}
+		return nil
+	})
 }

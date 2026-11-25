@@ -43,7 +43,7 @@ func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
 	testWindowsPackagedProfile(t, nil)
 }
 
-func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsRevisionFixture)) {
+func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsRevisionFixture), copyTargets ...string) {
 	bin := os.Getenv("MCE4D_WIN_PACKAGE_FIXTURE")
 	if bin == "" {
 		t.Skip("requires the packaged state-profile executable")
@@ -159,6 +159,12 @@ func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsR
 	}
 	args := []string{"prepare", "--root", root, "--target-root", target, "--engine-sid", engine.sid.String(), "--client-sid", client.sid.String(),
 		"--target-root", secondTarget, "--git-ignore", ignore}
+	if len(copyTargets) > 1 {
+		t.Fatal("only one isolated source copy per fixture")
+	}
+	if len(copyTargets) == 1 {
+		args = append(args, "--target-root", copyTargets[0])
+	}
 	s18Bundle := os.Getenv("MCE4D_WIN_S18_BUNDLE")
 	var thirdTarget string
 	if s18Bundle != "" {
@@ -438,7 +444,16 @@ func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsR
 		}
 		run(0, "worktree-create", "--root", root, "--worktree-id", second[2])
 		t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
-		use(ctx, windowsRevisionFixture{bin, root, target, worktree, registration[4], second[2], second[4]})
+		fixture := windowsRevisionFixture{bin: bin, root: root, target: target, worktree: worktree, profile: registration[4], second: second[2], secondProfile: second[4]}
+		if len(copyTargets) == 1 {
+			copy := strings.Fields(string(register(0, "0", "0", copyTargets[0], true)))
+			if len(copy) != 5 || !model.ValidUUID(copy[2]) || !model.ValidDigest(copy[4]) {
+				t.Fatalf("could not register isolated copy: %q", copy)
+			}
+			run(0, "worktree-create", "--root", root, "--worktree-id", copy[2])
+			fixture.copyWorktree, fixture.copyProfile = copy[2], copy[4]
+		}
+		use(ctx, fixture)
 		return
 	}
 	worktreeDir := filepath.Join(control, "worktrees", worktree)

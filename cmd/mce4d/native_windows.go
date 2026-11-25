@@ -51,6 +51,11 @@ func configureNativeDependencies(deps *cli.Dependencies) {
 			})
 			return windowsStoreMaintenanceError(err)
 		}
+		deps.IndexRevision = func(ctx context.Context, request cli.RevisionIndexRequest, progress func(cli.RevisionIndexProgress) error) error {
+			err := compose.RunWindowsRevisionIndex(ctx, root, request.ConfigPath, request.WorktreeID, request.ProfileID, request.CommitOID, deps.CPUs,
+				func(event compose.NativeRevisionProgress) error { return progress(cli.RevisionIndexProgress(event)) })
+			return windowsStoreMaintenanceError(err)
+		}
 		deps.StoreBackup = func(ctx context.Context, selected, target, worktree, output string) (cli.StoreBackupReport, error) {
 			if selected != "" {
 				return cli.StoreBackupReport{}, cli.ErrBindingDenied

@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,25 +75,7 @@ func TestLargeInventoryMatchesVittradeCopy(t *testing.T) {
 		_ = batch.Wait()
 	}()
 	defer w.Close()
-	blobOutput := bufio.NewReader(r)
-	openBlob := func(ctx context.Context, oid string) (io.ReadCloser, error) {
-		if _, err := fmt.Fprintln(w, oid); err != nil {
-			return nil, err
-		}
-		header, err := blobOutput.ReadString('\n')
-		if err != nil {
-			return nil, err
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
-			return nil, fmt.Errorf("unexpected batch object header")
-		}
-		n, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || n < 0 {
-			return nil, fmt.Errorf("unexpected batch object size")
-		}
-		return &testGitBlob{Reader: io.LimitReader(blobOutput, n), output: blobOutput}, nil
-	}
+	openBlob := NewRevisionBlobBatch(w, r).Open
 
 	scanner, err := policy.NewScanner(1 << 20)
 	if err != nil {
@@ -169,22 +148,6 @@ func TestLargeInventoryMatchesVittradeCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("%d Git paths match the independent oracle across bounded pages. Dart: %d admitted and hash-checked, %d blocked by content policy, %d blocked by path policy, %d bytes total.", fileCount, readCount, contentBlocked, pathBlocked, dartBytes)
-}
-
-type testGitBlob struct {
-	io.Reader
-	output *bufio.Reader
-}
-
-func (r *testGitBlob) Close() error {
-	newline, err := r.output.ReadByte()
-	if err != nil {
-		return err
-	}
-	if newline != '\n' {
-		return fmt.Errorf("missing Git batch record terminator")
-	}
-	return nil
 }
 
 func TestLargeInventoryPinnedAcrossHeadChange(t *testing.T) {

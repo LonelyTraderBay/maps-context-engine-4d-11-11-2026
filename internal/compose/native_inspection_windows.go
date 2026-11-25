@@ -21,6 +21,17 @@ import (
 // OpenWindowsInspection composes the normal core readers over an authenticated
 // controller inspection session. It does not activate the staged installation.
 func OpenWindowsInspection(ctx context.Context, installation, selected, worktree, profile string, cpus int) (_ *app.CoreService, _ func() error, resultErr error) {
+	revision, revisionConfig, err := openWindowsRevisionReads(ctx, installation, selected, worktree, profile, cpus)
+	if err == nil {
+		service, err := app.NewCoreService(revisionConfig, revision, revision, nil)
+		if err != nil {
+			return nil, nil, errors.Join(err, revision.pools.Close())
+		}
+		return service, revision.pools.Close, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, sqlite.ErrRevisionStale) {
+		return nil, nil, err
+	}
 	backend, config, release, err := openWindowsInspectionBackend(ctx, installation, selected, worktree, profile, cpus, true)
 	if err != nil {
 		return nil, nil, err
