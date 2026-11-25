@@ -46,7 +46,8 @@ func TestCaptureRevisionFromPinnedObjects(t *testing.T) {
 	defer proof.Close()
 	var tree strings.Builder
 	bodies := make(map[string]string)
-	for i := 0; i < 101; i++ {
+	const sources = 271
+	for i := 0; i < sources; i++ {
 		name := fmt.Sprintf("lib/%03d.dart", i)
 		body := fmt.Sprintf("package test\nmarker_%d\n", i)
 		if i == 0 {
@@ -91,7 +92,7 @@ func TestCaptureRevisionFromPinnedObjects(t *testing.T) {
 	input.Tree = strings.NewReader(tree.String())
 	input.Progress = nil
 	manifest, err := stage.CaptureRevision(ctx, input)
-	if err != nil || manifest.Entries != 102 || manifest.SourceFiles != 98 {
+	if err != nil || manifest.Entries != sources+1 || manifest.SourceFiles != sources-3 {
 		t.Fatalf("manifest result %+v, %v", manifest, err)
 	}
 	var count int

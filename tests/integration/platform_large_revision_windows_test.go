@@ -779,7 +779,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 		if source.GenerationID != generation || source.Range.EndByte != 620 {
 			t.Fatalf("CLI did not return the pinned sample range: %+v", source)
 		}
-		verifyPackagedRevisionReaders(t, ctx, f, revision, source, requestAtMatch)
+		verifyPackagedRevisionReaders(t, ctx, f, revision, source, requestAtMatch, "void main() {")
 		volume, err := sqlite.ReadWindowsPublishedRevision(ctx, f.root, f.copies[0].worktree, f.copies[0].profile, func(p sqlite.WindowsRevisionPublication, stage *index.RevisionStage) error {
 			if p.Revision != revision || p.Manifest.SourceFiles != 4093 || p.Manifest.Entries != 4182 ||
 				!bytes.Contains(output, []byte(p.Generation)) || !bytes.Contains(reused, []byte(p.Generation)) {
@@ -821,7 +821,7 @@ func TestLargeQueryUsesPublishedRevision(t *testing.T) {
 	}, copyPath)
 }
 
-func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsRevisionFixture, revision string, source model.SourceRef, body map[string]any) {
+func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsRevisionFixture, revision string, source model.SourceRef, body map[string]any, expected string) {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), "mcp", "--worktree-id", f.copies[0].worktree, "--profile-id", f.copies[0].profile)
 	cmd.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
@@ -899,7 +899,7 @@ func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsR
 	var resultInfo struct {
 		Data model.SourceData `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resultInfo); err != nil || resultInfo.Data.Content != "void main() {" || resultInfo.Data.SourceRef != source {
+	if err := json.Unmarshal(raw, &resultInfo); err != nil || resultInfo.Data.Content != expected || resultInfo.Data.SourceRef != source {
 		t.Fatalf("Explorer exact byte read differed: %+v, %v", resultInfo.Data, err)
 	}
 	oversized := source
@@ -912,7 +912,8 @@ func verifyPackagedRevisionReaders(t *testing.T, ctx context.Context, f windowsR
 	if !bytes.Contains(graph, []byte("SEMANTIC_INDEX_UNAVAILABLE")) {
 		t.Fatal("Explorer graph omitted the semantic coverage gap")
 	}
-	t.Log("CLI, MCP and HTTP Explorer returned the same revision, path, SHA-256 and byte range [607,620). Explorer reported the semantic gap.")
+	t.Logf("CLI, MCP and HTTP Explorer agreed on revision %s, path %s, SHA-256 and byte range [%d,%d). Explorer reported the semantic gap.",
+		revision, source.Path, source.Range.StartByte, source.Range.EndByte)
 }
 
 func comparePublishedVittradeInventory(t *testing.T, ctx context.Context, stage *index.RevisionStage, oracle string) {

@@ -109,7 +109,10 @@ func openWindowsSealedRevisionDatabase(ctx context.Context, root *paths.Root, pr
 	}()
 	query := url.Values{
 		"mode": {"ro"}, "immutable": {"1"}, "vfs": {name},
-		"_pragma": {"query_only(1)", "trusted_schema(0)", "temp_store(MEMORY)", "cache_size(-2048)"},
+		// A historical generation shares its verified pager across the
+		// lookup batches. Keep the metadata working set resident so an
+		// update need not repeatedly read and hash the same 64 KiB blocks.
+		"_pragma": {"query_only(1)", "trusted_schema(0)", "temp_store(MEMORY)", "cache_size(-32768)"},
 	}
 	db, err := sql.Open("sqlite", "file:"+windowsRevisionDatabase+"?"+query.Encode())
 	if err != nil {

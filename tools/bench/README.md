@@ -223,3 +223,25 @@ That run validates the published inventory and skips update and query
 measurements. The phase diagnostics separate Git tree parsing, source
 verification, staging transactions and final sealing. Transaction totals
 include the database's read-back verification and FTS writes.
+
+The 30 GB and 100 GB workloads stream generated files into a local
+`git fast-import` commit with the pinned Vittrade-copy revision as parent.
+The temporary clone keeps the packed objects and the Git index. The only
+generated working-tree file written by the test is the file it edits. The
+fixture still checks each generated object against `git ls-tree` and every
+admitted SHA-256 after publication.
+
+For a separate small-file workload set `MCE4D_XL08_SMALL_FILES` to the
+generated path count. At 100,100 files of 256 bytes use
+`MCE4D_XL06_DECIMAL_BYTES=25625600`. These paths are distributed into
+directory groups of 64. The count describes source paths and directory
+groups. Semantic Dart package validation has its own acceptance.
+
+Use `MCE4D_XL08_WINDOW` to set the timed trial window and the disposable
+profile's index timeout. Set the outer `go test -timeout` to cover the
+window and test finalization. At 30 GB and 100 GB, the trial first proves
+that a small SQLite quota refuses the first batch, then allows the same
+job to run to a durable checkpoint and resumes it by CLI. The 100 GB
+trial also reads the beginning, middle and end through CLI, MCP and
+Explorer HTTP and moves the generated namespace to verify a wide
+membership update.

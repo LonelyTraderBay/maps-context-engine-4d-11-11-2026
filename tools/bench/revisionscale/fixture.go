@@ -9,10 +9,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 const Directory = "xl_fixture"
@@ -27,13 +29,72 @@ type File struct {
 // Write adds only a fresh fixture subtree. The caller supplies an isolated
 // Git copy and performs the commit so the original copy is read-only.
 func Write(ctx context.Context, target string, sourceBytes int64, smallFiles int, seed uint64) ([]File, error) {
-	if sourceBytes < 4096 || smallFiles < 0 || (smallFiles > 0 && sourceBytes/int64(smallFiles) < 128) {
+	if !validSize(sourceBytes, smallFiles) {
 		return nil, errors.New("invalid revision scale workload")
 	}
 	root := filepath.Join(target, Directory)
 	if err := os.Mkdir(root, 0700); err != nil {
 		return nil, err
 	}
+	return generate(ctx, sourceBytes, smallFiles, seed, func(file File, body []byte) error {
+		abs := filepath.Join(target, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(abs, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(body)
+		return errors.Join(err, f.Close())
+	})
+}
+
+const StreamRef = "refs/heads/maps-xl-fixture"
+
+// StreamCommit emits one local fast-import commit. The caller passes the
+// full parent OID from its authorized fixture clone.
+func StreamCommit(ctx context.Context, writer io.Writer, parent string, sourceBytes int64, smallFiles int, seed uint64) ([]File, error) {
+	if !validSize(sourceBytes, smallFiles) {
+		return nil, errors.New("invalid revision scale workload")
+	}
+	if len(parent) != 2*sha1.Size {
+		return nil, errors.New("fixture stream requires a full Git parent")
+	}
+	for _, c := range parent {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return nil, errors.New("fixture stream requires a full Git parent")
+		}
+	}
+	const identity = "Maps scale fixture <fixture@example.invalid>"
+	const message = "Pinned Maps scale workload\n"
+	date := time.Date(2026, time.November, 25, 0, 0, 0, 0, time.UTC).Unix()
+	if _, err := fmt.Fprintf(writer, "commit %s\nauthor %s %d +0000\ncommitter %s %d +0000\ndata %d\n%sfrom %s\n",
+		StreamRef, identity, date, identity, date, len(message), message, parent); err != nil {
+		return nil, err
+	}
+	files, err := generate(ctx, sourceBytes, smallFiles, seed, func(file File, body []byte) error {
+		if _, err := fmt.Fprintf(writer, "M 100644 inline %s\ndata %d\n", file.Path, len(body)); err != nil {
+			return err
+		}
+		if _, err := writer.Write(body); err != nil {
+			return err
+		}
+		_, err := io.WriteString(writer, "\n")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	_, err = io.WriteString(writer, "\ndone\n")
+	return files, err
+}
+
+func validSize(sourceBytes int64, smallFiles int) bool {
+	return sourceBytes >= 4096 && smallFiles >= 0 && (smallFiles == 0 || sourceBytes/int64(smallFiles) >= 128)
+}
+
+func generate(ctx context.Context, sourceBytes int64, smallFiles int, seed uint64, emit func(File, []byte) error) ([]File, error) {
 	sizes := []int64{257 << 10, 503 << 10, 811 << 10, 1139 << 10, 1703 << 10}
 	words := make([][]byte, 1024)
 	random := rand.New(rand.NewPCG(seed, seed^0xa42c19e127561aab))
@@ -67,16 +128,7 @@ func Write(ctx context.Context, target string, sourceBytes int64, smallFiles int
 		_, _ = h.Write(body)
 		file := File{Path: path, Bytes: size, SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), ObjectID: fmt.Sprintf("%x", h.Sum(nil)),
 			Lines: int64(bytes.Count(body, []byte{'\n'})), Marker: marker, MarkerStart: offset}
-		abs := filepath.Join(target, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(abs), 0700); err != nil {
-			return nil, err
-		}
-		f, err := os.OpenFile(abs, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return nil, err
-		}
-		_, err = f.Write(body)
-		if err := errors.Join(err, f.Close()); err != nil {
+		if err := emit(file, body); err != nil {
 			return nil, err
 		}
 		files = append(files, file)

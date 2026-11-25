@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
 )
 
 func TestRevisionOriginReusesVerifiedSourceAndSearch(t *testing.T) {
@@ -51,8 +53,11 @@ func TestRevisionOriginReusesVerifiedSourceAndSearch(t *testing.T) {
 	if err := base.CommitBatch(ctx, RevisionStageBatch{Number: 1, Complete: true, Parts: []RevisionStagePart{part}}); err != nil {
 		t.Fatal(err)
 	}
-	previous, ok, err := base.ReusableRevisionSource(ctx, part.Path, oid, part.FileSize)
-	if err != nil || !ok || previous.Origin == nil || previous.FileSHA256 != sha {
+	reusable, err := base.ReusableRevisionSources(ctx, []inventory.RevisionTreeEntry{
+		{Sequence: 1, Path: part.Path, ObjectID: oid, Size: part.FileSize},
+	})
+	previous := reusable[1]
+	if err != nil || previous.Origin == nil || previous.FileSHA256 != sha {
 		t.Fatalf("reuse metadata %+v, %v", previous, err)
 	}
 	db, next := open("b")
@@ -99,7 +104,11 @@ func TestRevisionOriginReusesVerifiedSourceAndSearch(t *testing.T) {
 	}
 
 	_, mixed := open("d")
-	mixed.SetRevisionOriginReader(resolve)
+	verifiedGroups := 0
+	mixed.SetRevisionOriginReader(func(ctx context.Context, binding string, use func(*RevisionStage) error) error {
+		verifiedGroups++
+		return resolve(ctx, binding, use)
+	})
 	filler := []byte("unrelated source")
 	fillerHash := fmt.Sprintf("%x", sha256.Sum256(filler))
 	for batch := int64(1); batch <= 3; batch++ {
@@ -114,11 +123,16 @@ func TestRevisionOriginReusesVerifiedSourceAndSearch(t *testing.T) {
 		}
 	}
 	previous.Entry, previous.Path = 271, "z-renamed.dart"
-	if err := mixed.CommitBatch(ctx, RevisionStageBatch{Number: 4, Complete: true, Parts: []RevisionStagePart{previous}}); err != nil {
+	alias := previous
+	alias.Entry, alias.Path = 272, "zz-copied.dart"
+	if err := mixed.CommitBatch(ctx, RevisionStageBatch{Number: 4, Complete: true, Parts: []RevisionStagePart{previous, alias}}); err != nil {
 		t.Fatal(err)
 	}
+	if verifiedGroups != 1 {
+		t.Fatalf("the origin should be opened once per durable batch, got %d", verifiedGroups)
+	}
 	anchored, err := mixed.SearchRevisionText(ctx, RevisionTextRequest{Query: "incremental marker", Limit: 5, MaxChunks: 8})
-	if err != nil || len(anchored.Hits) != 1 || anchored.Hits[0].Path != previous.Path || anchored.Hits[0].Start != 5 {
+	if err != nil || len(anchored.Hits) != 2 || anchored.Hits[0].Path != previous.Path || anchored.Hits[0].Start != 5 || anchored.Hits[1].Path != alias.Path {
 		t.Fatalf("FTS lookup did not map verified historical candidates onto the current path: %+v, %v", anchored, err)
 	}
 }

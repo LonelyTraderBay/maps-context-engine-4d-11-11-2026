@@ -24,7 +24,7 @@ type RevisionCaptureInput struct {
 	Proof        io.ReadWriteSeeker
 	MaxFileBytes int
 	Authorize    func(context.Context, string) error
-	Reuse        func(context.Context, inventory.RevisionTreeEntry) (RevisionStagePart, bool, error)
+	Reuse        func(context.Context, []inventory.RevisionTreeEntry) (map[int64]RevisionStagePart, error)
 	// FinishTree verifies the process outcome after the metadata stream EOF.
 	FinishTree func() error
 	Progress   func(RevisionCaptureProgress) error
@@ -37,6 +37,8 @@ type RevisionCaptureProgress struct {
 }
 
 var errRevisionLFSContent = errors.New("Git LFS object content is unavailable")
+
+const revisionInventoryPage = 192
 
 // CaptureRevision consumes only transports whose owner has already verified
 // the commit and object source. Grouping is stable across restarts so the
@@ -78,7 +80,7 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 		return nil
 	}
 	add := func(item RevisionStagePart) error {
-		if len(batch.Parts) >= 96 || pressure+len(item.Data)+len(item.Path) > 4<<20 {
+		if len(batch.Parts) >= s.captureBatchParts || pressure+len(item.Data)+len(item.Path) > 4<<20 {
 			if err := flush(false); err != nil {
 				return err
 			}
@@ -89,14 +91,37 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 	}
 	for {
 		start := time.Now()
-		page, err := tree.ReadPage(ctx, 128)
+		page, err := tree.ReadPage(ctx, revisionInventoryPage)
 		inventoryTime += time.Since(start)
 		if err != nil {
 			return RevisionManifest{}, err
 		}
+		var reusable map[int64]RevisionStagePart
+		if input.Reuse != nil {
+			start := time.Now()
+			eligible := make([]inventory.RevisionTreeEntry, 0, len(page.Entries))
+			for _, entry := range page.Entries {
+				if entry.Mode != "100644" && entry.Mode != "100755" || entry.Size > int64(input.MaxFileBytes) || policy.CheckPath(entry.Path) != nil {
+					continue
+				}
+				err := input.Authorize(ctx, entry.Path)
+				if errors.Is(err, policy.ErrDeniedPath) {
+					continue
+				}
+				if err != nil {
+					return RevisionManifest{}, err
+				}
+				eligible = append(eligible, entry)
+			}
+			reusable, err = input.Reuse(ctx, eligible)
+			if err != nil {
+				return RevisionManifest{}, err
+			}
+			sourceTime += time.Since(start)
+		}
 		for _, entry := range page.Entries {
 			start, beforeWrite := time.Now(), writeTime
-			item, err := captureRevisionEntry(ctx, input, scanner, entry, add)
+			item, err := captureRevisionEntry(ctx, input, scanner, entry, reusable[entry.Sequence], add)
 			sourceTime += time.Since(start) - (writeTime - beforeWrite)
 			if err != nil {
 				return RevisionManifest{}, err
@@ -127,7 +152,7 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 	return manifest, nil
 }
 
-func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scanner *policy.Scanner, entry inventory.RevisionTreeEntry,
+func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scanner *policy.Scanner, entry inventory.RevisionTreeEntry, reuse RevisionStagePart,
 	add func(RevisionStagePart) error) (RevisionStagePart, error) {
 	item := RevisionStagePart{Entry: entry.Sequence, Path: entry.Path, FileSize: max(0, entry.Size)}
 	pathErr := input.Authorize(ctx, entry.Path)
@@ -143,18 +168,11 @@ func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scann
 		if entry.Size > int64(input.MaxFileBytes) {
 			return RevisionStagePart{}, policy.ErrContentLimit
 		}
-		if input.Reuse != nil {
-			reuse, found, err := input.Reuse(ctx, entry)
-			if err != nil {
-				return RevisionStagePart{}, err
+		if reuse.Entry != 0 {
+			if reuse.Entry != entry.Sequence || reuse.Path != entry.Path || reuse.FileSize != entry.Size || reuse.ObjectID != entry.ObjectID || reuse.Origin == nil {
+				return RevisionStagePart{}, ErrRevisionStageConflict
 			}
-			if found {
-				if reuse.Path != entry.Path || reuse.FileSize != entry.Size || reuse.ObjectID != entry.ObjectID || reuse.Origin == nil {
-					return RevisionStagePart{}, ErrRevisionStageConflict
-				}
-				reuse.Entry = entry.Sequence
-				return reuse, add(reuse)
-			}
+			return reuse, add(reuse)
 		}
 		err := inventory.StreamRevisionBlob(ctx, entry, input.MaxFileBytes, scanner, input.Authorize, input.Open, input.Proof,
 			func(hash string, offset int64, raw []byte) error {

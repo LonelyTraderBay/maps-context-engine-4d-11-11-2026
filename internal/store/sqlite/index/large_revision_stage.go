@@ -36,6 +36,11 @@ CREATE TABLE revision_stage_batches (
 	number INTEGER PRIMARY KEY,
 	digest TEXT NOT NULL CHECK(length(digest)=64)
 ) STRICT;
+CREATE TABLE revision_stage_batch_options (
+	singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+	max_parts INTEGER NOT NULL CHECK(max_parts=256)
+) STRICT;
+INSERT INTO revision_stage_batch_options VALUES(1,256);
 CREATE TABLE revision_stage_files (
 	entry INTEGER PRIMARY KEY,
 	path TEXT UNIQUE,
@@ -63,13 +68,14 @@ CREATE TABLE revision_stage_fts_docs (
 // RevisionStage borrows a single writer from the owner of a private staging
 // database. It does not open paths, publish data, or grant read access.
 type RevisionStage struct {
-	db         *sql.DB
-	binding    string
-	sealed     bool
-	hasOrigins bool
-	hasFTSDocs bool
-	origins    RevisionOriginReader
-	authorize  func(context.Context, string) error
+	db                *sql.DB
+	binding           string
+	sealed            bool
+	hasOrigins        bool
+	hasFTSDocs        bool
+	captureBatchParts int
+	origins           RevisionOriginReader
+	authorize         func(context.Context, string) error
 }
 
 type RevisionStageCheckpoint struct {
@@ -135,7 +141,21 @@ func OpenRevisionStage(ctx context.Context, db *sql.DB, binding string, authoriz
 		if err := s.readRevisionFTSCapability(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, revisionOriginSchema)
+		s.captureBatchParts = 96
+		var optionsExist bool
+		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='revision_stage_batch_options' AND type='table')").Scan(&optionsExist)
+		if err != nil {
+			return err
+		}
+		if optionsExist {
+			if err := tx.QueryRowContext(ctx, "SELECT max_parts FROM revision_stage_batch_options WHERE singleton=1").Scan(&s.captureBatchParts); err != nil {
+				return errors.Join(ErrRevisionStageConflict, err)
+			}
+			if s.captureBatchParts != maxRevisionBatchParts {
+				return ErrRevisionStageConflict
+			}
+		}
+		_, err = tx.ExecContext(ctx, revisionOriginSchema)
 		return err
 	})
 	if err != nil {
@@ -232,10 +252,26 @@ func (s *RevisionStage) CommitBatch(ctx context.Context, batch RevisionStageBatc
 		if state.Complete || batch.Number-1 != state.Batches {
 			return ErrRevisionStageConflict
 		}
-		for _, part := range batch.Parts {
-			if err := s.stagePart(ctx, tx, &state, part); err != nil {
+		if err := s.verifyRevisionOrigins(ctx, batch.Parts); err != nil {
+			return err
+		}
+		for begin := 0; begin < len(batch.Parts); {
+			part := batch.Parts[begin]
+			if part.Origin == nil {
+				if err := s.stagePart(ctx, tx, &state, part); err != nil {
+					return err
+				}
+				begin++
+				continue
+			}
+			end := begin + 1
+			for end < len(batch.Parts) && end-begin < revisionInventoryPage && batch.Parts[end].Origin != nil {
+				end++
+			}
+			if err := s.stageOriginMembership(ctx, tx, &state, batch.Parts[begin:end]); err != nil {
 				return err
 			}
+			begin = end
 		}
 		if batch.Complete && state.NextOffset != 0 {
 			return ErrRevisionStageConflict
@@ -288,13 +324,9 @@ func (s *RevisionStage) stagePart(ctx context.Context, tx *sql.Tx, state *Revisi
 		}
 	}
 	if part.Offset == 0 && part.ObjectID != "" {
-		if err := s.storeRevisionOrigin(ctx, tx, part); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_origins(entry,object_id) VALUES(?,?)", part.Entry, part.ObjectID); err != nil {
 			return err
 		}
-	}
-	if part.Origin != nil {
-		state.CompletedFiles++
-		return nil
 	}
 	if len(part.Data) != 0 {
 		hash := sha256.Sum256(part.Data)

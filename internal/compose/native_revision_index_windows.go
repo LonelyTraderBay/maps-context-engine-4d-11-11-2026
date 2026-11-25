@@ -88,11 +88,9 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 				return revisionCountedBlob{revisionCountedReader{blob, &blobBytes}, blob}, nil
 			}
 			var captureErr error
-			var reuse func(context.Context, inventory.RevisionTreeEntry) (index.RevisionStagePart, bool, error)
+			var reuse func(context.Context, []inventory.RevisionTreeEntry) (map[int64]index.RevisionStagePart, error)
 			if scope.Previous != nil && slices.Contains(input.Parents, scope.PreviousOID) {
-				reuse = func(ctx context.Context, entry inventory.RevisionTreeEntry) (index.RevisionStagePart, bool, error) {
-					return scope.Previous.ReusableRevisionSource(ctx, entry.Path, entry.ObjectID, entry.Size)
-				}
+				reuse = scope.Previous.ReusableRevisionSources
 			}
 			manifest, captureErr = scope.Stage.CaptureRevision(indexCtx, index.RevisionCaptureInput{
 				Tree: revisionCountedReader{input.Tree, &treeBytes}, Open: open, Proof: input.Proof,

@@ -125,11 +125,14 @@ func TestRevisionTextUsesFTSCandidatesWithoutChangingExactMatches(t *testing.T) 
 	}
 	// Simulate a checkpoint written by the earlier stage format. It must
 	// keep the original FTS projection and still support read and resume.
-	if _, err := db.Exec("DROP TABLE revision_stage_fts_docs"); err != nil {
+	if stage.captureBatchParts != maxRevisionBatchParts {
+		t.Fatal("new captures did not adopt the bounded metadata batch")
+	}
+	if _, err := db.Exec("DROP TABLE revision_stage_fts_docs; DROP TABLE revision_stage_batch_options"); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := OpenRevisionStage(ctx, db, strings.Repeat("e", 64), func(context.Context, string) error { return nil })
-	if err != nil || legacy.hasFTSDocs {
+	if err != nil || legacy.hasFTSDocs || legacy.captureBatchParts != 96 {
 		t.Fatalf("legacy stage could not reopen with its original format: %v", err)
 	}
 	request.After = nil

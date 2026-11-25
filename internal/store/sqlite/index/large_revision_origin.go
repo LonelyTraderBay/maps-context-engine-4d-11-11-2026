@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
 )
@@ -41,24 +42,70 @@ func validRevisionObjectID(value string) bool {
 	return err == nil
 }
 
-func (s *RevisionStage) storeRevisionOrigin(ctx context.Context, tx *sql.Tx, part RevisionStagePart) error {
-	var binding, path any
-	if part.Origin != nil {
-		if part.Origin.Binding == s.binding {
+func (s *RevisionStage) stageOriginMembership(ctx context.Context, tx *sql.Tx, state *RevisionStageCheckpoint, parts []RevisionStagePart) error {
+	if state.NextOffset != 0 {
+		return ErrRevisionStageConflict
+	}
+	files := make([]any, 0, 5*len(parts))
+	origins := make([]any, 0, 4*len(parts))
+	for i, part := range parts {
+		if part.Entry-1 != state.CompletedFiles+int64(i) {
 			return ErrRevisionStageConflict
 		}
-		if err := s.withSourceOrigin(ctx, *part.Origin, func(base *RevisionStage) error {
+		if err := s.authorize(ctx, part.Path); err != nil {
+			return err
+		}
+		files = append(files, part.Entry, part.Path, strings.ToUpper(part.Path), part.FileSize, part.FileSHA256)
+		origins = append(origins, part.Entry, part.ObjectID, part.Origin.Binding, part.Origin.Path)
+	}
+	const fileRow = "(?,?,?,?,?,NULL)"
+	const originRow = "(?,?,?,?)"
+	if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_files VALUES "+strings.Repeat(fileRow+",", len(parts)-1)+fileRow, files...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_origins VALUES "+strings.Repeat(originRow+",", len(parts)-1)+originRow, origins...); err != nil {
+		return err
+	}
+	state.CompletedFiles += int64(len(parts))
+	return nil
+}
+
+func (s *RevisionStage) verifyRevisionOrigins(ctx context.Context, parts []RevisionStagePart) error {
+	byBinding := make(map[string][]RevisionStagePart)
+	for _, part := range parts {
+		if part.Origin != nil {
+			byBinding[part.Origin.Binding] = append(byBinding[part.Origin.Binding], part)
+		}
+	}
+	for binding, related := range byBinding {
+		if err := s.withSourceOrigin(ctx, RevisionSourceOrigin{Binding: binding}, func(base *RevisionStage) error {
 			return base.transaction(ctx, func(db *sql.Tx) error {
-				_, err := base.verifiedOriginEntry(ctx, db, part.Origin.Path, part.FileSHA256, part.FileSize)
-				return err
+				args := make([]any, 0, 3*len(related))
+				for _, part := range related {
+					if err := base.authorize(ctx, part.Origin.Path); err != nil {
+						return err
+					}
+					args = append(args, part.Origin.Path, part.FileSHA256, part.FileSize)
+				}
+				values := strings.Repeat("(?,?,?),", len(related)-1) + "(?,?,?)"
+				query := "WITH wanted(path,hash,size) AS (VALUES " + values + `)
+SELECT count(*) FROM wanted w JOIN revision_stage_files f
+ON f.path=w.path AND f.hash=w.hash AND f.byte_length=w.size
+WHERE f.exclusion IS NULL`
+				if base.hasOrigins {
+					query += " AND NOT EXISTS(SELECT 1 FROM revision_stage_origins o WHERE o.entry=f.entry AND o.origin_binding IS NOT NULL)"
+				}
+				var verified int
+				if err := db.QueryRowContext(ctx, query, args...).Scan(&verified); err != nil || verified != len(related) {
+					return errors.Join(ErrRevisionStageConflict, err)
+				}
+				return nil
 			})
 		}); err != nil {
 			return err
 		}
-		binding, path = part.Origin.Binding, part.Origin.Path
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO revision_stage_origins VALUES(?,?,?,?)", part.Entry, part.ObjectID, binding, path)
-	return err
+	return nil
 }
 
 func (s *RevisionStage) sourceOrigin(ctx context.Context, tx *sql.Tx, entry int64) (*RevisionSourceOrigin, error) {
@@ -73,63 +120,84 @@ func (s *RevisionStage) sourceOrigin(ctx context.Context, tx *sql.Tx, entry int6
 	if err != nil {
 		return nil, err
 	}
+	return s.decodeRevisionOrigin(binding, path)
+}
+
+func (s *RevisionStage) decodeRevisionOrigin(binding, path sql.NullString) (*RevisionSourceOrigin, error) {
+	if !binding.Valid && !path.Valid {
+		return nil, nil
+	}
 	if !binding.Valid || !path.Valid || !model.ValidDigest(binding.String) || binding.String == s.binding || policy.CheckPath(path.String) != nil {
 		return nil, ErrRevisionStageConflict
 	}
 	return &RevisionSourceOrigin{Binding: binding.String, Path: path.String}, nil
 }
 
-// ReusableRevisionSource proves unchanged Git object identity and flattens
-// any prior origin to the generation that owns the physical chunks.
-func (s *RevisionStage) ReusableRevisionSource(ctx context.Context, path, object string, size int64) (out RevisionStagePart, found bool, err error) {
-	if !validRevisionObjectID(object) || size < 0 || policy.CheckPath(path) != nil {
-		return out, false, ErrInvalidStore
+// ReusableRevisionSources proves unchanged Git identity for one inventory
+// page and flattens prior links to the owners of physical chunks.
+func (s *RevisionStage) ReusableRevisionSources(ctx context.Context, entries []inventory.RevisionTreeEntry) (map[int64]RevisionStagePart, error) {
+	if len(entries) > revisionInventoryPage {
+		return nil, ErrInvalidStore
 	}
-	if !s.hasOrigins {
-		return out, false, nil
+	if len(entries) == 0 || !s.hasOrigins {
+		return nil, nil
 	}
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	matches := make(map[int64]RevisionStagePart, len(entries))
+	args := make([]any, 0, 4*len(entries))
+	for _, entry := range entries {
+		if entry.Sequence < 1 || !validRevisionObjectID(entry.ObjectID) || entry.Size < 0 || policy.CheckPath(entry.Path) != nil {
+			return nil, ErrInvalidStore
+		}
+		if err := s.authorize(ctx, entry.Path); err != nil {
+			return nil, err
+		}
+		args = append(args, entry.Sequence, entry.Path, entry.Size, entry.ObjectID)
+	}
+	values := strings.Repeat("(?,?,?,?),", len(entries)-1) + "(?,?,?,?)"
+	query := "WITH incoming(seq,path,size,oid) AS (VALUES " + values + `)
+SELECT i.seq,i.path,i.size,i.oid,f.path,f.hash,o.origin_binding,o.origin_path
+FROM incoming i
+JOIN revision_stage_files f ON f.entry=COALESCE(
+  (SELECT a.entry FROM revision_stage_files a JOIN revision_stage_origins ao ON ao.entry=a.entry
+   WHERE a.path=i.path AND a.exclusion IS NULL AND a.byte_length=i.size AND ao.object_id=i.oid),
+  (SELECT b.entry FROM revision_stage_origins bo JOIN revision_stage_files b ON b.entry=bo.entry
+   WHERE bo.object_id=i.oid AND b.byte_length=i.size AND b.exclusion IS NULL ORDER BY bo.entry LIMIT 1))
+JOIN revision_stage_origins o ON o.entry=f.entry`
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		state, err := s.readCheckpoint(ctx, tx)
 		if err != nil || !state.Complete {
 			return errors.Join(ErrRevisionStageConflict, err)
 		}
-		if err := s.authorize(ctx, path); err != nil {
-			return err
-		}
-		var entry int64
-		var sourcePath string
-		err = tx.QueryRowContext(ctx, `
-SELECT f.entry,f.path,f.hash FROM revision_stage_files f JOIN revision_stage_origins o ON o.entry=f.entry
-WHERE f.path=? AND f.exclusion IS NULL AND f.byte_length=? AND o.object_id=?`, path, size, object).Scan(&entry, &sourcePath, &out.FileSHA256)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, `
-SELECT f.entry,f.path,f.hash FROM revision_stage_origins o JOIN revision_stage_files f ON f.entry=o.entry
-WHERE o.object_id=? AND f.byte_length=? AND f.exclusion IS NULL ORDER BY o.entry LIMIT 1`, object, size).Scan(&entry, &sourcePath, &out.FileSHA256)
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
-		if err := s.authorize(ctx, sourcePath); err != nil {
-			return err
+		defer rows.Close()
+		for rows.Next() {
+			var sourcePath string
+			var part RevisionStagePart
+			var originBinding, originPath sql.NullString
+			if err := rows.Scan(&part.Entry, &part.Path, &part.FileSize, &part.ObjectID, &sourcePath, &part.FileSHA256, &originBinding, &originPath); err != nil {
+				return err
+			}
+			if err := s.authorize(ctx, sourcePath); err != nil {
+				return err
+			}
+			part.Origin, err = s.decodeRevisionOrigin(originBinding, originPath)
+			if err != nil {
+				return err
+			}
+			if part.Origin == nil {
+				part.Origin = &RevisionSourceOrigin{Binding: s.binding, Path: sourcePath}
+			}
+			matches[part.Entry] = part
 		}
-		origin, err := s.sourceOrigin(ctx, tx, entry)
-		if err != nil {
-			return err
-		}
-		if origin == nil {
-			origin = &RevisionSourceOrigin{Binding: s.binding, Path: sourcePath}
-		}
-		out.Path, out.FileSize, out.ObjectID, out.Origin = path, size, object, origin
-		found = true
-		return s.authorize(ctx, path)
+		return errors.Join(rows.Err(), rows.Close())
 	})
 	if err != nil {
-		return RevisionStagePart{}, false, err
+		return nil, err
 	}
-	return out, found, nil
+	return matches, nil
 }
 
 func (s *RevisionStage) withSourceOrigin(ctx context.Context, origin RevisionSourceOrigin, use func(*RevisionStage) error) error {
