@@ -57,6 +57,9 @@ func configureNativeDependencies(deps *cli.Dependencies) {
 		deps.IndexRevision = func(ctx context.Context, request cli.RevisionIndexRequest, progress func(cli.RevisionIndexProgress) error) error {
 			err := compose.RunWindowsRevisionIndex(ctx, root, request.ConfigPath, request.WorktreeID, request.ProfileID, request.CommitOID, deps.CPUs,
 				func(event compose.NativeRevisionProgress) error { return progress(cli.RevisionIndexProgress(event)) })
+			if errors.Is(err, sqlite.ErrRevisionDraftSuperseded) {
+				return cli.ErrRevisionDraftSuperseded
+			}
 			return windowsStoreMaintenanceError(err)
 		}
 		deps.StoreBackup = func(ctx context.Context, selected, target, worktree, output string) (cli.StoreBackupReport, error) {
@@ -65,6 +68,10 @@ func configureNativeDependencies(deps *cli.Dependencies) {
 			}
 			result, err := sqlite.BackupWindowsProtectedStore(ctx, root, target, worktree, output)
 			return cli.StoreBackupReport(result), windowsStoreMaintenanceError(err)
+		}
+		deps.RevisionGC = func(ctx context.Context, worktree, profile, job string, apply bool) (cli.RevisionGCOutcome, error) {
+			outcome, err := sqlite.CollectWindowsSupersededRevision(ctx, root, worktree, profile, job, apply)
+			return cli.RevisionGCOutcome{Eligible: outcome.Eligible, Removed: outcome.Removed}, windowsStoreMaintenanceError(err)
 		}
 		deps.StoreRestore = func(ctx context.Context, manifest, target, worktree string, wait time.Duration) (cli.StoreRestoreReport, error) {
 			var result sqlite.ProtectedRestoreSummary

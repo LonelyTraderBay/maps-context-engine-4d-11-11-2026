@@ -29,14 +29,16 @@ type WindowsRevisionBuildScope struct {
 	Check              func(context.Context, string) error
 	Stage              *index.RevisionStage
 	SourceMaxFileBytes int64
-	Previous           *index.RevisionStage
 	PreviousOID        string
+	OpenPrevious       func(context.Context) (*index.RevisionStage, error)
 	ResolveOrigin      index.RevisionOriginReader
 	WithGit            func(context.Context, int64, func(WindowsRevisionGit) error) error
 }
 
 var ErrRevisionStale = errors.New("revision publication belongs to an older scope")
 var ErrRevisionIndexActive = errors.New("explicit Git revision already owns the index scope")
+var ErrRevisionNotPublished = errors.New("no active Git revision publication")
+var ErrRevisionDraftSuperseded = errors.New("revision draft was superseded by another publication")
 
 type WindowsRevisionPublication struct {
 	Job                  string
@@ -224,6 +226,10 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 	if err != nil {
 		return out, err
 	}
+	activeBinding := ""
+	if expected != "" && s.matches(active) {
+		activeBinding = active.Binding
+	}
 	next := s.headFor(req.Revision)
 	job, err := windowsRevisionFolder(ctx, profile, "job-"+next.Binding, profile.acl, expected == "" || active.Binding != next.Binding)
 	if err != nil {
@@ -243,9 +249,7 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return out, err
 		}
-		if expected != "" && s.matches(active) {
-			next.ParentBinding = active.Binding
-		}
+		next.ParentBinding = activeBinding
 		raw, err := json.Marshal(next)
 		if err != nil {
 			return out, err
@@ -269,6 +273,17 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 	if receipt != "" && (!s.matches(sealed) || next.Binding != sealed.Binding || next.ParentBinding != sealed.ParentBinding) {
 		return out, ErrStoreRecoveryRequired
 	}
+	if next.Binding != activeBinding && next.ParentBinding != activeBinding {
+		// Selecting a previously active sealed revision deliberately may
+		// switch the head. An unfinished job cannot adopt a newer head.
+		wasActive, observed, err := job.readRevisionRecord(ctx, windowsRevisionPublishedName, req.Profile)
+		if err != nil || observed != "" && wasActive != sealed {
+			return out, errors.Join(ErrStoreRecoveryRequired, err)
+		}
+		if receipt == "" || observed == "" {
+			return out, ErrRevisionDraftSuperseded
+		}
+	}
 	acl := windowsControlACL{owner: job.acl.owner, inheritOwner: true}
 	data, err := windowsRevisionFolder(ctx, job, "data", acl, receipt == "")
 	if err != nil {
@@ -284,12 +299,23 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 		defer func() { resultErr = errors.Join(resultErr, origins.close()) }()
 		input.ResolveOrigin = origins.use
 		if next.ParentBinding != "" {
-			parent, head, err := s.openRevisionByBinding(ctx, profile, next.ParentBinding, priorCheck)
-			if err != nil {
-				return out, err
+			var parent *windowsSealedRevision
+			defer func() {
+				if parent != nil {
+					resultErr = errors.Join(resultErr, parent.close())
+				}
+			}()
+			input.PreviousOID = active.Revision
+			input.OpenPrevious = func(ctx context.Context) (*index.RevisionStage, error) {
+				if parent == nil {
+					var err error
+					parent, _, err = s.openRevisionByBinding(ctx, profile, next.ParentBinding, priorCheck)
+					if err != nil {
+						return nil, err
+					}
+				}
+				return parent.RevisionStage, nil
 			}
-			defer func() { resultErr = errors.Join(resultErr, parent.close()) }()
-			input.Previous, input.PreviousOID = parent.RevisionStage, head.Revision
 		}
 		next, err = buildWindowsRevisionDraft(ctx, data, next, req.MaxDatabaseBytes, input, build)
 		if err != nil {
@@ -321,11 +347,42 @@ func (s windowsRevisionScope) publish(ctx context.Context, req WindowsRevisionRe
 	}
 	reused := active == next
 	if !reused {
+		if activeBinding != "" {
+			if err := markPreviousRevisionPublished(ctx, profile, active); err != nil {
+				return out, err
+			}
+		}
 		if err := profile.writeRevisionHead(ctx, expected, next, confirm, boundary); err != nil {
 			return out, err
 		}
 	}
 	return WindowsRevisionPublication{Job: next.Binding, Revision: next.Revision, Generation: next.Generation, Manifest: next.Manifest, Reused: reused}, nil
+}
+
+// Record historical eligibility only while the authenticated active head
+// proves this revision really won the publication switch.
+func markPreviousRevisionPublished(ctx context.Context, profile windowsMaintenanceFiles, active windowsRevisionHead) (resultErr error) {
+	job, err := windowsRevisionFolder(ctx, profile, "job-"+active.Binding, profile.acl, false)
+	if err != nil {
+		return errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	defer func() { resultErr = errors.Join(resultErr, job.control.Close()) }()
+	sealed, _, err := job.readRevisionRecord(ctx, windowsRevisionSealName, active.Profile)
+	if err != nil || sealed != active {
+		return errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	head, observed, err := job.readRevisionRecord(ctx, windowsRevisionPublishedName, active.Profile)
+	if err != nil || observed != "" && head != active {
+		return errors.Join(ErrStoreRecoveryRequired, err)
+	}
+	if observed != "" {
+		return nil
+	}
+	raw, err := json.Marshal(active)
+	if err != nil {
+		return err
+	}
+	return job.publishStagedWorktreeFile(ctx, windowsRevisionPublishedName, raw)
 }
 
 func (h windowsRevisionHead) proof() windowsRevisionDatabaseProof {
@@ -351,6 +408,9 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 	}
 	s := windowsRevisionScope{pools.worktree, pools.binding, pools.Summary.IndexIncarnation, options.digest}
 	folder, err := s.profileFolder(ctx, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, ErrRevisionNotPublished
+	}
 	if err != nil {
 		return out, err
 	}
@@ -360,7 +420,7 @@ func ReadWindowsPublishedRevision(ctx context.Context, installation, worktree, p
 		return out, err
 	}
 	if expected == "" {
-		return out, os.ErrNotExist
+		return out, ErrRevisionNotPublished
 	}
 	if !s.matches(head) {
 		return out, errors.Join(ErrProfileDenied, ErrRevisionStale)

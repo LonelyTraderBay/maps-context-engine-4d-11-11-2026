@@ -29,7 +29,7 @@ func OpenWindowsInspection(ctx context.Context, installation, selected, worktree
 		}
 		return service, revision.pools.Close, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, sqlite.ErrRevisionStale) {
+	if !errors.Is(err, sqlite.ErrRevisionNotPublished) && !errors.Is(err, sqlite.ErrRevisionStale) {
 		return nil, nil, err
 	}
 	backend, config, release, err := openWindowsInspectionBackend(ctx, installation, selected, worktree, profile, cpus, true)

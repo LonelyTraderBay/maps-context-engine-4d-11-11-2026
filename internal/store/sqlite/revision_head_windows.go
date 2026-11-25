@@ -18,6 +18,7 @@ import (
 const windowsRevisionHeadName = "revision-head.json"
 const windowsRevisionHeadLimit = 4096
 const windowsRevisionSealName = "sealed.json"
+const windowsRevisionPublishedName = "published.json"
 const windowsRevisionDraftName = "draft.json"
 const windowsRevisionGCName = "revision-gc.json"
 

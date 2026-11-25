@@ -28,6 +28,8 @@ type RevisionIndexProgress struct {
 
 type RunRevisionIndex func(context.Context, RevisionIndexRequest, func(RevisionIndexProgress) error) error
 
+var ErrRevisionDraftSuperseded = errors.New("revision draft expected an older active head")
+
 func runRevisionIndex(ctx context.Context, args []string, config string, stderr io.Writer, run RunRevisionIndex) int {
 	diagnostic := func(message string, code int) int {
 		_, _ = fmt.Fprintln(stderr, "mce4d: "+message)
@@ -87,6 +89,8 @@ func runRevisionIndex(ctx context.Context, args []string, config string, stderr 
 		return 0
 	case errors.Is(err, ErrIndexRecovery), errors.Is(err, app.ErrCoreStoreRecovery):
 		return diagnostic("revision index outcome requires reconciliation before retrying", 3)
+	case errors.Is(err, ErrRevisionDraftSuperseded):
+		return diagnostic("REVISION_DRAFT_SUPERSEDED. Resume with the original expected head or prepare a separate profile.", 3)
 	case errors.Is(err, app.ErrCoreUnsupported):
 		return diagnostic("pinned source or approved Git capability unavailable", 3)
 	case errors.Is(err, ErrBindingDenied), errors.Is(err, app.ErrCoreAuthentication):

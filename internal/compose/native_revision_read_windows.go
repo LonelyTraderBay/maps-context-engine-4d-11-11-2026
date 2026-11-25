@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"time"
@@ -103,10 +102,10 @@ func (b *windowsRevisionReads) AuthorizeResponse(ctx context.Context, p app.Core
 func (b *windowsRevisionReads) withRevision(ctx context.Context, use func(sqlite.WindowsRevisionPublication, *index.RevisionStage) error) error {
 	_, err := sqlite.ReadWindowsPublishedRevision(ctx, b.installation, b.worktree, b.profile, use)
 	switch {
-	case errors.Is(err, sqlite.ErrRevisionStale), errors.Is(err, os.ErrNotExist):
-		return contextpack.ErrCursorExpired
 	case errors.Is(err, sqlite.ErrStoreRecoveryRequired):
 		return app.ErrCoreStoreRecovery
+	case errors.Is(err, sqlite.ErrRevisionStale), errors.Is(err, sqlite.ErrRevisionNotPublished):
+		return contextpack.ErrCursorExpired
 	default:
 		return err
 	}

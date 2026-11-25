@@ -3,7 +3,6 @@ package compose
 import (
 	"context"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
@@ -23,7 +22,7 @@ func OpenWindowsExplorer(ctx context.Context, installation, selected, worktree, 
 		return explorer.Options{Reader: revision, QueryTimeout: time.Duration(min(cfg.Core.QueryTimeoutMs, 60000)) * time.Millisecond,
 			BearerTTL: time.Duration(cfg.Explorer.BearerTtlSeconds) * time.Second}, revision.pools.Close, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, sqlite.ErrRevisionStale) {
+	if !errors.Is(err, sqlite.ErrRevisionNotPublished) && !errors.Is(err, sqlite.ErrRevisionStale) {
 		return explorer.Options{}, nil, err
 	}
 	backend, config, release, err := openWindowsInspectionBackend(ctx, installation, selected, worktree, profile, cpus, false)

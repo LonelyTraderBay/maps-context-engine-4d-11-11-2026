@@ -89,8 +89,12 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 			}
 			var captureErr error
 			var reuse func(context.Context, []inventory.RevisionTreeEntry) (map[int64]index.RevisionStagePart, error)
-			if scope.Previous != nil && slices.Contains(input.Parents, scope.PreviousOID) {
-				reuse = scope.Previous.ReusableRevisionSources
+			if scope.OpenPrevious != nil && slices.Contains(input.Parents, scope.PreviousOID) {
+				previous, err := scope.OpenPrevious(indexCtx)
+				if err != nil {
+					return err
+				}
+				reuse = previous.ReusableRevisionSources
 			}
 			manifest, captureErr = scope.Stage.CaptureRevision(indexCtx, index.RevisionCaptureInput{
 				Tree: revisionCountedReader{input.Tree, &treeBytes}, Open: open, Proof: input.Proof,
@@ -115,7 +119,7 @@ func RunWindowsRevisionIndex(ctx context.Context, installation, selected, worktr
 		switch {
 		case indexCtx.Err() != nil:
 			return errors.Join(indexCtx.Err(), err)
-		case errors.Is(err, sqlite.ErrGitObjectAuthority), errors.Is(err, inventory.ErrRevisionObjectMissing):
+		case errors.Is(err, sqlite.ErrGitObjectAuthority), errors.Is(err, inventory.ErrRevisionObjectMissing), errors.Is(err, index.ErrRevisionLFSContent):
 			return errors.Join(app.ErrCoreUnsupported, err)
 		case errors.Is(err, policy.ErrContentLimit):
 			return errors.Join(app.ErrCoreLimit, err)

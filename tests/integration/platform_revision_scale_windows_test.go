@@ -386,7 +386,7 @@ func scaleQuotaAndPause(t *testing.T, ctx context.Context, f windowsRevisionFixt
 		func(sqlite.WindowsRevisionPublication, *index.RevisionStage) error {
 			return errors.New("quota failure became visible")
 		})
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, sqlite.ErrRevisionNotPublished) {
 		t.Fatalf("quota failure changed the active head: %v", err)
 	}
 	t.Logf("quota rejected job=%s sqlite_limit=%d completed_batches=%d published=false elapsed=%s", job, request.MaxDatabaseBytes, completedBatches, time.Since(start))

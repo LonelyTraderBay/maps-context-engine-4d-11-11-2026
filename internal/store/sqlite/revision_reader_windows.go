@@ -50,6 +50,9 @@ func openWindowsSealedRevisionDatabase(ctx context.Context, root *paths.Root, pr
 	}
 	file, err := root.OpenImmutableRegular(windowsRevisionDatabase)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = errors.Join(ErrStoreRecoveryRequired, err)
+		}
 		return nil, err
 	}
 	defer func() {
@@ -59,6 +62,9 @@ func openWindowsSealedRevisionDatabase(ctx context.Context, root *paths.Root, pr
 	}()
 	proofFile, err := root.OpenImmutableRegular(windowsRevisionProof)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = errors.Join(ErrStoreRecoveryRequired, err)
+		}
 		return nil, err
 	}
 	defer func() {

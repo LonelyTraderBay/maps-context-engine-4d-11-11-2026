@@ -41,6 +41,95 @@ func TestLargeRevisionOwner(t *testing.T) {
 	})
 }
 
+func TestLargePublicationRejectsSupersededDraft(t *testing.T) {
+	testWindowsPackagedProfile(t, func(ctx context.Context, f windowsRevisionFixture) {
+		t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
+		request := sqlite.WindowsRevisionRequest{Installation: f.root, Worktree: f.worktree, Profile: f.profile,
+			Revision: strings.Repeat("1", 40), MaxDatabaseBytes: 20 << 20}
+		build := revisionFixtureBuilder(ctx, []revisionFixtureSource{{"source.dart", []byte("int x = 1;\n")}})
+		original, err := sqlite.RunWindowsRevisionPublication(ctx, request, build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale := request
+		stale.Revision = strings.Repeat("2", 40)
+		paused := errors.New("paused after durable checkpoint")
+		if _, err := sqlite.RunWindowsRevisionPublication(ctx, stale, func(scope sqlite.WindowsRevisionBuildScope) (index.RevisionManifest, error) {
+			manifest, err := build(scope)
+			return manifest, errors.Join(err, paused)
+		}); !errors.Is(err, paused) {
+			t.Fatal(err)
+		}
+		newer := request
+		newer.Revision = strings.Repeat("3", 40)
+		active, err := sqlite.RunWindowsRevisionPublication(ctx, newer, build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sqlite.RunWindowsRevisionPublication(ctx, stale, build); !errors.Is(err, sqlite.ErrRevisionDraftSuperseded) {
+			t.Fatalf("a stopped draft did not reject the newer publication: %v", err)
+		}
+		_, err = sqlite.ReadWindowsPublishedRevision(ctx, f.root, f.worktree, f.profile,
+			func(p sqlite.WindowsRevisionPublication, _ *index.RevisionStage) error {
+				if p.Generation != active.Generation {
+					return errors.New("superseded draft changed the active head")
+				}
+				return nil
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reselected, err := sqlite.RunWindowsRevisionPublication(ctx, request, build)
+		if err != nil || reselected.Generation != original.Generation {
+			t.Fatalf("explicit selection of a previously published revision failed: %+v %v", reselected, err)
+		}
+	})
+}
+
+func TestLargeReadMissingProofRequiresRecovery(t *testing.T) {
+	testWindowsPackagedProfile(t, func(ctx context.Context, f windowsRevisionFixture) {
+		t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
+		request := sqlite.WindowsRevisionRequest{Installation: f.root, Worktree: f.worktree, Profile: f.profile,
+			Revision: strings.Repeat("4", 40), MaxDatabaseBytes: 20 << 20}
+		published, err := sqlite.RunWindowsRevisionPublication(ctx, request,
+			revisionFixtureBuilder(ctx, []revisionFixtureSource{{"source.dart", []byte("int x = 1;\n")}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := filepath.Join(f.root, "control", "worktrees", f.worktree, "revision-"+f.profile, "job-"+published.Job, "data")
+		proof := filepath.Join(data, "revision.proof")
+		held := filepath.Join(data, "fixture-held.proof")
+		if err := os.Rename(proof, held); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Rename(held, proof); err != nil {
+				t.Error(err)
+			}
+		}()
+		_, closeInspection, err := compose.OpenWindowsInspection(ctx, f.root, "", f.worktree, f.profile, 4)
+		if closeInspection != nil {
+			_ = closeInspection()
+		}
+		if !errors.Is(err, sqlite.ErrStoreRecoveryRequired) {
+			t.Errorf("CLI/MCP opening an active head with no proof: %v", err)
+		}
+		_, closeExplorer, err := compose.OpenWindowsExplorer(ctx, f.root, "", f.worktree, f.profile, 4)
+		if closeExplorer != nil {
+			_ = closeExplorer()
+		}
+		if !errors.Is(err, sqlite.ErrStoreRecoveryRequired) {
+			t.Errorf("Explorer opening an active head with no proof: %v", err)
+		}
+		request.Revision = strings.Repeat("5", 40)
+		cold, err := sqlite.RunWindowsRevisionPublication(ctx, request,
+			revisionFixtureBuilder(ctx, []revisionFixtureSource{{"other.dart", []byte("int y = 2;\n")}}))
+		if err != nil || cold.Generation == published.Generation {
+			t.Fatalf("independent cold build incorrectly attempted to open the old proof: %+v %v", cold, err)
+		}
+	})
+}
+
 func testWindowsLargeRevisionOwner(t *testing.T, ctx context.Context, root, worktree, profile string) {
 	t.Helper()
 	t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
@@ -60,7 +149,7 @@ func testWindowsLargeRevisionOwner(t *testing.T, ctx context.Context, root, work
 		})
 	}
 	revision := strings.Repeat("1", 40)
-	if _, err := read(revision); !errors.Is(err, os.ErrNotExist) {
+	if _, err := read(revision); !errors.Is(err, sqlite.ErrRevisionNotPublished) {
 		t.Fatalf("reader saw an unpublished revision: %v", err)
 	}
 	calls := 0
@@ -471,13 +560,34 @@ func TestLargeRevisionRestoreAndCollect(t *testing.T) {
 		if err != nil || !plan.Eligible || plan.Removed {
 			t.Fatalf("GC report-only: %+v, %v", plan, err)
 		}
+		gcCLI := func(expected int, flags ...string) sqlite.WindowsRevisionCollection {
+			t.Helper()
+			args := append([]string{"store", "gc", "--worktree-id", f.worktree, "--profile-id", f.profile,
+				"--revision-job", oldBinding}, flags...)
+			cmd := exec.CommandContext(ctx, filepath.Join(f.bin, "mce4d.exe"), args...)
+			cmd.Env = append(os.Environ(), "MCE4D_HOME="+f.root, "MCE4D_WINDOWS_ROLE_IPC=1")
+			raw, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			var outcome sqlite.WindowsRevisionCollection
+			if expected != 0 && errors.As(err, &exit) && exit.ExitCode() == expected {
+				return outcome
+			}
+			if expected != 0 || err != nil || json.Unmarshal(raw, &outcome) != nil {
+				t.Fatalf("GC CLI expected exit %d: %v %s", expected, err, raw)
+			}
+			return outcome
+		}
+		if reported := gcCLI(0, "--report-only"); reported != plan {
+			t.Fatalf("GC CLI report disagreed with owner: %+v", reported)
+		}
+		gcCLI(2, "--apply")
 		jobDir := filepath.Join(base, "revision-"+f.profile, "job-"+oldBinding)
 		if _, err := os.Stat(filepath.Join(jobDir, "data", "revision.sqlite")); err != nil {
 			t.Fatalf("GC report-only changed old generation: %v", err)
 		}
-		removed, err := sqlite.CollectWindowsSupersededRevision(ctx, f.root, f.worktree, f.profile, oldBinding, true)
-		if err != nil || !removed.Eligible || !removed.Removed {
-			t.Fatalf("GC apply: %+v, %v", removed, err)
+		removed := gcCLI(0, "--apply", "--confirm")
+		if !removed.Eligible || !removed.Removed {
+			t.Fatalf("GC apply: %+v", removed)
 		}
 		if _, err := os.Stat(jobDir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("superseded directory survived: %v", err)

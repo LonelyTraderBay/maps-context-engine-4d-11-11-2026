@@ -36,13 +36,13 @@ type RevisionCaptureProgress struct {
 	InventoryTime, SourceTime, WriteTime time.Duration
 }
 
-var errRevisionLFSContent = errors.New("Git LFS object content is unavailable")
+var ErrRevisionLFSContent = errors.New("Git LFS object content is unavailable")
 
 const revisionInventoryPage = 192
 
 // CaptureRevision consumes only transports whose owner has already verified
-// the commit and object source. Grouping is stable across restarts so the
-// staged writer can prove an earlier batch instead of writing it twice.
+// the commit and object source. A resumed job reconciles committed
+// membership with Git metadata, then reads source beginning at its frontier.
 func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptureInput) (RevisionManifest, error) {
 	if s == nil || s.sealed || ctx == nil || input.Tree == nil || input.Open == nil ||
 		input.Proof == nil || input.Authorize == nil || input.FinishTree == nil {
@@ -59,9 +59,22 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 	if err := encoder.Encode([]any{1, s.binding}); err != nil {
 		return RevisionManifest{}, err
 	}
-	batch := RevisionStageBatch{Number: 1}
+	checkpoint, err := s.captureResumeCheckpoint(ctx)
+	if err != nil {
+		return RevisionManifest{}, err
+	}
+	batch := RevisionStageBatch{Number: checkpoint.Batches + 1}
 	pressure := 0
 	var inventoryTime, sourceTime, writeTime time.Duration
+	report := func(done bool) error {
+		if input.Progress == nil {
+			return nil
+		}
+		return input.Progress(RevisionCaptureProgress{
+			InventoryComplete: done, Entries: manifest.Entries, SourceFiles: manifest.SourceFiles, SourceBytes: manifest.SourceBytes,
+			InventoryTime: inventoryTime, SourceTime: sourceTime, WriteTime: writeTime,
+		})
+	}
 	flush := func(done bool) error {
 		batch.Complete = done
 		start := time.Now()
@@ -71,13 +84,7 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 		writeTime += time.Since(start)
 		batch = RevisionStageBatch{Number: batch.Number + 1}
 		pressure = 0
-		if input.Progress != nil {
-			return input.Progress(RevisionCaptureProgress{
-				InventoryComplete: done, Entries: manifest.Entries, SourceFiles: manifest.SourceFiles, SourceBytes: manifest.SourceBytes,
-				InventoryTime: inventoryTime, SourceTime: sourceTime, WriteTime: writeTime,
-			})
-		}
-		return nil
+		return report(done)
 	}
 	add := func(item RevisionStagePart) error {
 		if len(batch.Parts) >= s.captureBatchParts || pressure+len(item.Data)+len(item.Path) > 4<<20 {
@@ -96,12 +103,19 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 		if err != nil {
 			return RevisionManifest{}, err
 		}
+		start = time.Now()
+		prior, err := s.readRevisionResumePage(ctx, checkpoint, page.Entries)
+		inventoryTime += time.Since(start)
+		if err != nil {
+			return RevisionManifest{}, err
+		}
 		var reusable map[int64]RevisionStagePart
 		if input.Reuse != nil {
 			start := time.Now()
 			eligible := make([]inventory.RevisionTreeEntry, 0, len(page.Entries))
 			for _, entry := range page.Entries {
-				if entry.Mode != "100644" && entry.Mode != "100755" || entry.Size > int64(input.MaxFileBytes) || policy.CheckPath(entry.Path) != nil {
+				if entry.Sequence <= checkpoint.CompletedFiles || checkpoint.Complete ||
+					entry.Mode != "100644" && entry.Mode != "100755" || entry.Size > int64(input.MaxFileBytes) || policy.CheckPath(entry.Path) != nil {
 					continue
 				}
 				err := input.Authorize(ctx, entry.Path)
@@ -121,7 +135,17 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 		}
 		for _, entry := range page.Entries {
 			start, beforeWrite := time.Now(), writeTime
-			item, err := captureRevisionEntry(ctx, input, scanner, entry, reusable[entry.Sequence], add)
+			var item RevisionStagePart
+			switch {
+			case entry.Sequence <= checkpoint.CompletedFiles:
+				item, err = matchRevisionResumeEntry(ctx, input, entry, prior[entry.Sequence])
+			case checkpoint.Complete:
+				err = ErrRevisionStageConflict
+			case entry.Sequence == checkpoint.CompletedFiles+1 && checkpoint.NextOffset > 0:
+				item, err = captureUnfinishedRevisionEntry(ctx, input, scanner, entry, prior[entry.Sequence], checkpoint.NextOffset, add)
+			default:
+				item, err = captureRevisionEntry(ctx, input, scanner, entry, reusable[entry.Sequence], add)
+			}
 			sourceTime += time.Since(start) - (writeTime - beforeWrite)
 			if err != nil {
 				return RevisionManifest{}, err
@@ -145,7 +169,15 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 	if err := input.FinishTree(); err != nil {
 		return RevisionManifest{}, err
 	}
-	if err := flush(true); err != nil {
+	switch {
+	case manifest.Entries < checkpoint.CompletedFiles || checkpoint.NextOffset > 0 && manifest.Entries == checkpoint.CompletedFiles:
+		return RevisionManifest{}, ErrRevisionStageConflict
+	case checkpoint.Complete:
+		err = report(true)
+	default:
+		err = flush(true)
+	}
+	if err != nil {
 		return RevisionManifest{}, err
 	}
 	manifest.Digest = hex.EncodeToString(digest.Sum(nil))
@@ -154,20 +186,11 @@ func (s *RevisionStage) CaptureRevision(ctx context.Context, input RevisionCaptu
 
 func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scanner *policy.Scanner, entry inventory.RevisionTreeEntry, reuse RevisionStagePart,
 	add func(RevisionStagePart) error) (RevisionStagePart, error) {
-	item := RevisionStagePart{Entry: entry.Sequence, Path: entry.Path, FileSize: max(0, entry.Size)}
-	pathErr := input.Authorize(ctx, entry.Path)
-	if pathErr != nil && !errors.Is(pathErr, policy.ErrDeniedPath) {
-		return RevisionStagePart{}, pathErr
+	item, err := revisionEntryBoundary(ctx, input, entry)
+	if err != nil {
+		return RevisionStagePart{}, err
 	}
-	switch {
-	case errors.Is(pathErr, policy.ErrDeniedPath), policy.CheckPath(entry.Path) != nil:
-		item.Path, item.FileSize, item.Exclusion = "", 0, "path_policy"
-	case entry.Mode != "100644" && entry.Mode != "100755":
-		item.Exclusion = "unsupported"
-	default:
-		if entry.Size > int64(input.MaxFileBytes) {
-			return RevisionStagePart{}, policy.ErrContentLimit
-		}
+	if item.Exclusion == "" {
 		if reuse.Entry != 0 {
 			if reuse.Entry != entry.Sequence || reuse.Path != entry.Path || reuse.FileSize != entry.Size || reuse.ObjectID != entry.ObjectID || reuse.Origin == nil {
 				return RevisionStagePart{}, ErrRevisionStageConflict
@@ -177,7 +200,7 @@ func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scann
 		err := inventory.StreamRevisionBlob(ctx, entry, input.MaxFileBytes, scanner, input.Authorize, input.Open, input.Proof,
 			func(hash string, offset int64, raw []byte) error {
 				if offset == 0 && int64(len(raw)) == entry.Size && isRevisionLFSPointer(raw) {
-					return errRevisionLFSContent
+					return ErrRevisionLFSContent
 				}
 				item.FileSHA256 = hash
 				item.ObjectID = entry.ObjectID
@@ -189,20 +212,34 @@ func captureRevisionEntry(ctx context.Context, input RevisionCaptureInput, scann
 		case err == nil:
 			return item, nil
 		case item.FileSHA256 != "":
-			// An interruption after any admitted ranges is always retriable
-			// or a capture failure. It cannot be reinterpreted as exclusion.
+			// A stopped capture cannot reclassify partially written ranges.
 			return RevisionStagePart{}, err
 		case errors.Is(err, policy.ErrSecretBlocked):
 			item.Exclusion = "content_policy"
 		case errors.Is(err, policy.ErrInvalidText):
 			item.Exclusion = "binary"
-		case errors.Is(err, errRevisionLFSContent), errors.Is(err, inventory.ErrRevisionObjectMissing):
-			item.Exclusion = "missing"
 		default:
 			return RevisionStagePart{}, err
 		}
 	}
 	return item, add(item)
+}
+
+func revisionEntryBoundary(ctx context.Context, input RevisionCaptureInput, entry inventory.RevisionTreeEntry) (RevisionStagePart, error) {
+	item := RevisionStagePart{Entry: entry.Sequence, Path: entry.Path, FileSize: max(0, entry.Size)}
+	pathErr := input.Authorize(ctx, entry.Path)
+	if pathErr != nil && !errors.Is(pathErr, policy.ErrDeniedPath) {
+		return RevisionStagePart{}, pathErr
+	}
+	switch {
+	case errors.Is(pathErr, policy.ErrDeniedPath), policy.CheckPath(entry.Path) != nil:
+		item.Path, item.FileSize, item.Exclusion = "", 0, "path_policy"
+	case entry.Mode != "100644" && entry.Mode != "100755":
+		item.Exclusion = "unsupported"
+	case entry.Size > int64(input.MaxFileBytes):
+		return RevisionStagePart{}, policy.ErrContentLimit
+	}
+	return item, nil
 }
 
 func isRevisionLFSPointer(raw []byte) bool {
