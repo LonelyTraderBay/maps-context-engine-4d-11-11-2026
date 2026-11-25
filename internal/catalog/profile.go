@@ -20,6 +20,8 @@ func profileFingerprints(profile model.EffectiveProfile) (toolchain, provider st
 		return p.InterpreterDigest, p.ProviderDigest
 	case *model.PowerShellProfile:
 		return p.ExecutableDigest, p.ProviderDigest
+	case *model.DartProfile:
+		return p.SDKDigest, p.ProviderDigest
 	default:
 		return "", ""
 	}
@@ -45,7 +47,7 @@ func (s *Store) SetAddonProfile(ctx context.Context, raw []byte) (model.ProfileA
 		return model.ProfileAdminData{}, err
 	}
 	switch request.Profile.(type) {
-	case *model.TSProfile, *model.PythonProfile, *model.PowerShellProfile:
+	case *model.TSProfile, *model.PythonProfile, *model.PowerShellProfile, *model.DartProfile:
 		return s.setProfile(ctx, request)
 	default:
 		return model.ProfileAdminData{}, ErrUnsupportedProfile

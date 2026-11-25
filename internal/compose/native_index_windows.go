@@ -17,6 +17,7 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/snapshot"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
+	dartprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/dart-provider"
 	powershellprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/powershell-provider"
 	pythonprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/python-provider"
 	tsprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/ts-provider"
@@ -125,12 +126,14 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		var facts windowsFactStage
 		var generation string
+		reuseDart := c.addon != nil && c.addon.id == dartprovider.ProviderID && !full &&
+			c.reusableDartClosure(indexCtx, installation, frozen)
 		if c.powershell != nil {
 			facts, err = c.analyzePowerShell(indexCtx, installation, frozen)
 			if err != nil {
 				return plan, err
 			}
-		} else if c.addon != nil {
+		} else if c.addon != nil && !reuseDart {
 			generation, err = nativeOperationID()
 			if err != nil {
 				return plan, err
@@ -150,7 +153,7 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 				return plan, err
 			}
 		}
-		if (facts != nil || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") && !full {
+		if (facts != nil || reuseDart || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") && !full {
 			// Recheck the capture before writing a receipt. If a save
 			// arrived during this scan, reconcile it on the next poll.
 			plan.Reuse = func(store *index.Store) (NativeIndexProgress, bool, error) {
@@ -163,6 +166,9 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 					return NativeIndexProgress{}, false, err
 				}
 				current, err := c.indexProgress(indexCtx, store, frozen, false)
+				if err == nil && reuseDart && !current.Unchanged {
+					return NativeIndexProgress{}, false, ErrScopeChanged
+				}
 				return current, current.Unchanged, err
 			}
 		}
@@ -179,6 +185,18 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		err = errors.Join(err, ctx.Err())
 	}
 	return result, poll, deferred, err
+}
+
+// Hold the normal writer authority during the speculative lookup. A missing
+// or dirty image falls through to regular preparation and reconciliation.
+func (c windowsIndexCapture) reusableDartClosure(ctx context.Context, installation string, frozen *snapshot.Snapshot) bool {
+	b := c.scope.Binding
+	previous, err := sqlite.OpenWindowsScopedPools(ctx, installation, b.WorktreeID, b.ProfileID)
+	if err != nil {
+		return false
+	}
+	progress, err := c.indexProgress(ctx, previous.Index, frozen, false)
+	return errors.Join(err, previous.Close()) == nil && progress.Unchanged
 }
 
 type windowsIndexConfig struct {
@@ -218,6 +236,9 @@ func newWindowsIndexCapture(scope sqlite.WindowsIndexScope, limits model.CoreRun
 		}
 		addon = &windowsAddon{directory: "python", executable: "python.exe", digest: profile.InterpreterDigest, id: pythonprovider.ProviderID,
 			programName: "worker.py", program: program, analyze: pythonprovider.AnalyzeWindows}
+	case *model.DartProfile:
+		addon = &windowsAddon{directory: "dart", executable: dartprovider.Executable, digest: profile.ProviderDigest,
+			id: dartprovider.ProviderID, analyze: dartprovider.AnalyzeWindows}
 	}
 	if scope.Binding.Profile == nil && ps == nil && addon == nil {
 		return windowsIndexCapture{}, app.ErrCoreUnsupported
@@ -235,12 +256,15 @@ func newWindowsIndexCapture(scope sqlite.WindowsIndexScope, limits model.CoreRun
 	if addon != nil && addon.id == tsprovider.ProviderID {
 		maxSource = windowsTSSourceLimit
 	}
+	if addon != nil && addon.id == dartprovider.ProviderID {
+		maxSource = dartprovider.MaxSourceBytes
+	}
 	return windowsIndexCapture{scope: scope, scanner: scanner, maxEntries: int(min(limits.MaxIndexedFiles, 100000)),
 		maxFile: int(maxFile), maxBytes: min(policy.MaxSourceBytes, limits.MaxSourceBytesPerSnapshot, maxSource), powershell: ps, addon: addon}, nil
 }
 
 func (c windowsIndexCapture) capturePath(name string) bool {
-	switch c.scope.Binding.AddonProfile.(type) {
+	switch profile := c.scope.Binding.AddonProfile.(type) {
 	case *model.PowerShellProfile:
 		return powershellprovider.SupportsPath(name)
 	case *model.TSProfile:
@@ -258,6 +282,16 @@ func (c windowsIndexCapture) capturePath(name string) bool {
 			}
 		}
 		return strings.EqualFold(filepath.Ext(name), ".py")
+	case *model.DartProfile:
+		if !strings.HasSuffix(name, ".dart") {
+			return false
+		}
+		for _, pkg := range profile.Packages {
+			if strings.HasPrefix(name, pkg.LibraryRoot+"/") {
+				return true
+			}
+		}
+		return false
 	default:
 		switch strings.ToLower(filepath.Base(name)) {
 		case "contributors", "codeowners":

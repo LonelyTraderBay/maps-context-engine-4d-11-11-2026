@@ -86,6 +86,8 @@ func RunWindowsIndexMutation[T any](ctx context.Context, installation, worktree,
 			if err := pythonprovider.VerifyWindowsProfile(profile); err != nil {
 				return out, catalog.ErrUnsupportedProfile
 			}
+		case *model.DartProfile:
+			// The Dart addon proves its installed SDK and executable at launch.
 		default:
 			return out, catalog.ErrUnsupportedProfile
 		}
