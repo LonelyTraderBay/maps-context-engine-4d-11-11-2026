@@ -1,16 +1,28 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractGrader, watchEnvironment, watchCheckpoints } from './runtime.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-const [subject, output, ...cases] = process.argv.slice(2);
-assert.ok(subject && output && cases.length, 'run.mjs SUBJECT OUTPUT CASE...');
-for (const key of ['MCE4D_WIN_PACKAGE_FIXTURE', 'MCE4D_WIN_TS_FIXTURE', 'MCE4D_WIN_EXPLORER_NODE', 'MCE4D_WIN_EXPLORER_BROWSER']) {
+const [binary, output, ...cases] = process.argv.slice(2);
+assert.ok(binary && output && cases.length, 'run.mjs SUBMITTED_MCE4D_EXE OUTPUT CASE...');
+for (const key of ['MCE4D_WIN_TS_FIXTURE', 'MCE4D_WIN_EXPLORER_NODE', 'MCE4D_WIN_EXPLORER_BROWSER']) {
   assert.ok(path.isAbsolute(process.env[key] ?? ''), key + ' must name the Windows fixture');
 }
-const root = path.resolve(subject);
+const repo = path.resolve(directory, '../../..');
+const scratch = path.join(repo, 'artifacts');
+mkdirSync(scratch, { recursive: true });
+const temp = mkdtempSync(path.join(scratch, 'watch-grader-'));
+process.on('exit', () => rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
+const root = extractGrader(repo, temp);
+symlinkSync(path.join(repo, 'node_modules'), path.join(root, 'node_modules'), 'junction');
+const bin = path.join(temp, 'fixture');
+mkdirSync(bin);
+const env = { ...watchEnvironment(process.env), MCE4D_WIN_PACKAGE_FIXTURE: bin };
+execFileSync('go', ['build', '-buildvcs=false', '-trimpath', '-o', path.join(bin, 'state-profile.exe'), './tools/state_profile'], { cwd: root, env, stdio: 'inherit' });
+copyFileSync(path.resolve(binary), path.join(bin, 'mce4d.exe'));
 const results = path.resolve(output);
 mkdirSync(results, { recursive: true });
 const original = path.join(root, 'tests/integration/platform_language_windows_test.go');
@@ -54,12 +66,14 @@ for (const scenario of cases) {
   const invalidFixtures = [];
   for (let attempt = 1; attempt <= 4; attempt++) {
     if (scenario !== 'legacy') writeFileSync(evidenceFile, JSON.stringify({ passed: false, error: 'driver did not finish' }));
-    const run = spawnSync('go', options, { cwd: root, stdio: 'inherit', env: {
-      ...process.env, MCE4D_WIN_EXPLORER_DRIVER: driver, WATCH_PILOT_CASE: scenario,
+    const run = spawnSync('go', options, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], env: {
+      ...env, MCE4D_WIN_EXPLORER_DRIVER: driver, WATCH_PILOT_CASE: scenario,
       WATCH_PILOT_EVIDENCE: evidenceFile, WATCH_PILOT_TWINS: twins('decoy'),
     } });
     if (run.error) throw run.error;
-    const evidence = scenario === 'legacy' ? {} : JSON.parse(readFileSync(evidenceFile, 'utf8'));
+    process.stdout.write(run.stdout);
+    const checkpoints = watchCheckpoints(run.stdout);
+    const evidence = scenario === 'legacy' ? { checkpoints } : JSON.parse(readFileSync(evidenceFile, 'utf8'));
     if (evidence.fixtureInvalid) {
       const snapshot = 'invalid-fixture-' + attempt + '.json';
       writeFileSync(path.join(destination, snapshot), JSON.stringify(evidence, null, 2));
@@ -67,7 +81,7 @@ for (const scenario of cases) {
       if (attempt < 4) continue;
     }
     all.push({ scenario, ...evidence, invalidFixtures, harnessExit: run.status,
-      passed: run.status === 0 && (scenario === 'legacy' || evidence.passed === true) });
+      passed: run.status === 0 && checkpoints !== null && (scenario === 'legacy' || evidence.passed === true) });
     break;
   }
   writeFileSync(path.join(results, 'watch-cases.json'), JSON.stringify(all, null, 2));

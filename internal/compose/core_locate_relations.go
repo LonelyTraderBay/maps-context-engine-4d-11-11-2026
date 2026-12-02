@@ -14,6 +14,9 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
 )
 
+const maxLocateRelations = 4
+const maxLocateProofsScanned = 16
+
 type locateRelationProof struct {
 	relation  model.LocateRelation
 	excerpt   model.LocatedExcerpt
@@ -110,7 +113,7 @@ func (b *CoreBackend) locateRelations(ctx context.Context, request model.LocateR
 			excerptRef := site
 			excerptRef.Range = span
 			seen[edge.RelationID] = true
-			if len(proofs) == 4 {
+			if len(proofs) == maxLocateProofsScanned {
 				limited = true
 				continue
 			}
@@ -153,13 +156,10 @@ func locateRelationEndpoints(m model.ScopeMember, view index.PublishedNeighborho
 func fitLocateRelations(response model.Response, proofs []locateRelationProof, limited bool) ([][]byte, error) {
 	base := response.Data.(model.LocateData)
 	candidates, snippets := base.Candidates, base.Excerpts
-	marked := false
-	compact := false
-	for {
-		if limited && !marked {
-			appendGraphGap(&response, "LOCATE_RELATION_LIMITED", "Evidence limited.")
-			marked = true
-		}
+	selected := proofs[:min(len(proofs), maxLocateRelations)]
+	limited = limited || len(proofs) > len(selected)
+	encode := func(selected []locateRelationProof, candidates []model.Candidate) ([][]byte, error) {
+		wire := response
 		data := model.LocateData{Operation: base.Operation, Candidates: candidates}
 		addExcerpt := func(x model.LocatedExcerpt) int {
 			i := slices.IndexFunc(data.Excerpts, func(y model.LocatedExcerpt) bool { return x.SourceRef == y.SourceRef })
@@ -169,7 +169,7 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 			data.Excerpts = append(data.Excerpts, x)
 			return len(data.Excerpts) - 1
 		}
-		for _, proof := range proofs {
+		for _, proof := range selected {
 			if proof.rootIndex >= len(candidates) {
 				continue
 			}
@@ -180,16 +180,24 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 		for _, x := range snippets {
 			addExcerpt(x)
 		}
-		response.Data = data
-		response.Pagination.ReturnedCount = int64(len(candidates))
+		wire.Data = data
+		wire.Pagination.ReturnedCount = int64(len(candidates))
 		if len(candidates) < len(base.Candidates) {
 			reason := "output_budget"
-			response.Pagination.Truncated = true
-			response.Pagination.EnumerationComplete = false
-			response.Pagination.OptionalPending = nil
-			response.Pagination.LimitReason = &reason
+			wire.Pagination.Truncated = true
+			wire.Pagination.EnumerationComplete = false
+			wire.Pagination.OptionalPending = nil
+			wire.Pagination.LimitReason = &reason
 		}
-		blocks, err := encodeResponse(response)
+		return encodeResponse(wire)
+	}
+	marked, compact := false, false
+	for {
+		if limited && !marked {
+			appendGraphGap(&response, "LOCATE_RELATION_LIMITED", "Evidence limited.")
+			marked = true
+		}
+		blocks, err := encode(selected, candidates)
 		if !errors.Is(err, contextpack.ErrBudgetTooSmall) {
 			return blocks, err
 		}
@@ -220,10 +228,34 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 				}
 			}
 			compact = true
+		case len(selected) > 0:
+			// Fit whole pairs in priority order with their owning declarations.
+			selected = nil
+			rootsNeeded := 0
+			for _, proof := range proofs {
+				count := max(rootsNeeded, proof.rootIndex+1)
+				trial := append(selected, proof)
+				_, err := encode(trial, candidates[:count])
+				if errors.Is(err, contextpack.ErrBudgetTooSmall) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				selected, rootsNeeded = trial, count
+				if len(selected) == maxLocateRelations {
+					break
+				}
+			}
+			for len(candidates) > rootsNeeded {
+				blocks, err := encode(selected, candidates)
+				if !errors.Is(err, contextpack.ErrBudgetTooSmall) {
+					return blocks, err
+				}
+				candidates = candidates[:len(candidates)-1]
+			}
 		case len(candidates) > 1:
 			candidates = candidates[:len(candidates)-1]
-		case len(proofs) > 0:
-			proofs = proofs[:len(proofs)-1]
 		case len(candidates) > 0:
 			// Candidate declarations are needed for the final path authorization.
 			candidates = candidates[:0]

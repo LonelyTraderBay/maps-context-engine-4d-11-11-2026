@@ -123,6 +123,22 @@ func TestLocateRelationEvidenceDirectionsAndBudget(t *testing.T) {
 	if !utf8.ValidString(x.Content) || len(x.Content) != 1798 || x.Content[0] != 'a' {
 		t.Fatal("clipped excerpt lost UTF-8 boundary or site ordering")
 	}
+	// Four direct calls on the long line precede the short interface call.
+	mixed := []model.RelationFact{dispatch}
+	for i := range 4 {
+		next := early
+		next.RelationID = fmt.Sprintf("big-%d", i)
+		next.Range.StartByte += int64(3 * i)
+		next.Range.EndByte += int64(3 * i)
+		mixed = append(mixed, next)
+	}
+	backend, base, scope = publishLocateRootsFixture(t, ctx, mixed...)
+	data, gaps, _ = locate(target, "callers", 9600)
+	if len(data.Relations) != 1 || data.Relations[0].Kind != "CALLS_INTERFACE" ||
+		len(data.Excerpts) != 1 || data.Excerpts[data.Relations[0].ExcerptIndex].Content != "RunScreen(); // café\n" ||
+		len(data.Candidates) != 1 || len(data.Candidates[0].SourceRefs) != 1 || !hasGap(gaps, "LOCATE_RELATION_LIMITED") {
+		t.Fatalf("missing later affordable proof: relations=%d gaps=%v", len(data.Relations), gaps)
+	}
 }
 
 func TestLocateRelationResponseRechecksEndpointPolicy(t *testing.T) {
@@ -236,7 +252,9 @@ func TestLocateRelationCompactProofAndCandidateAuthorization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := response
 			r.Budget.MaxOutputBytes = tc.cap
-			blocks, err := fitLocateRelations(r, []locateRelationProof{proof}, false)
+			second := proof
+			second.relation.Kind = "CALLS_INTERFACE"
+			blocks, err := fitLocateRelations(r, []locateRelationProof{proof, second}, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,7 +272,7 @@ func TestLocateRelationCompactProofAndCandidateAuthorization(t *testing.T) {
 			if !slices.Equal(data.Candidates[0].SourceRefs, candidates.Candidates[0].SourceRefs) {
 				t.Error("compact candidate lost its declaration")
 			}
-			if tc.name == "pair fits exactly" && wire.Budget.SerializedBytes != pairCap {
+			if tc.name == "pair fits exactly" && (wire.Budget.SerializedBytes != pairCap || data.Relations[0].Kind != "CALLS_DIRECT") {
 				t.Errorf("did not use exact compact proof boundary: got %d want %d", wire.Budget.SerializedBytes, pairCap)
 			}
 			if tc.name != "candidate only" {

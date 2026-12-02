@@ -64,8 +64,9 @@ export async function gradeRestrictedReset(target, attempts, waitForReceipt, obs
 
 const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|\b(?:deleted|removed)\b/i;
 export function assertsDeletion(message) {
-  return message.split(/[.!?;\n]+|\bbut\b| nhưng /i).some(clause => deletedText.test(clause) &&
-    !/\bwhether\b|liệu |hay (?:chưa|không)|\bnot (?:deleted|removed)\b|chưa bị xóa/i.test(clause));
+  const qualified = /\b(?:whether|if|may|might|could|possibly|perhaps|probably|maybe|likely|never|not|cannot|unable|uncertain|unverified)\b|n['’]t\b|có thể|có lẽ|dường như|chưa|liệu |hay (?:chưa|không)|không (?!còn (?:tồn tại|trong ))/i;
+  return message.split(/(?<=[.!?;])|\n|\bbut\b| nhưng /i).some(clause =>
+    deletedText.test(clause) && !qualified.test(clause) && !clause.trimEnd().endsWith('?'));
 }
 
 const api = '/api/explorer/v1';
@@ -400,13 +401,16 @@ async function run() {
       async function checkClosed(reason) {
         const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
         const expected = reason === 'deleted' ? deletedText : uncertainText;
+        const notices = page.locator('[role=alert]:visible, [role=status]:visible, .notice:visible, #source-pane .empty:visible');
+        const matched = notices.filter({ hasText: expected });
         try {
-          await page.getByText(expected).first().waitFor({ timeout: 4000 });
+          await matched.first().waitFor({ timeout: 4000 });
         } finally {
           Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
             expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
         }
-        const text = await page.getByText(expected).first().innerText();
+        const text = (await matched.allInnerTexts()).find(value => reason === 'uncertain' || assertsDeletion(value));
+        assert.ok(text, 'expected a conclusive notice for the observed state');
         const selectedLabel = await label();
         assert.equal(selectedLabel, 'Workspace đã chọn');
         for (const id of [scope.members[0].generation_id, worktree, profile]) {
@@ -415,8 +419,7 @@ async function run() {
         assert.equal(await pane.count(), 1);
         assert.equal(await pane.locator('.source-code, .file-path, .digest').count(), 0, 'clear old source and metadata');
         const opposite = reason === 'uncertain' ? deletedText : uncertainText;
-        const contradictory = await page.getByText(opposite).all();
-        if (reason === 'deleted') assert.ok(assertsDeletion(text), 'deletion must be asserted');
+        const contradictory = await notices.filter({ hasText: opposite }).all();
         for (const notice of contradictory) {
           if (!await notice.isVisible()) continue;
           assert.ok(reason === 'uncertain' && !assertsDeletion(await notice.innerText()), 'contradictory selection notice');

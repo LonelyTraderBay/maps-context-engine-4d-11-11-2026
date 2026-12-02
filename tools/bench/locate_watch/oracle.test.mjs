@@ -55,6 +55,12 @@ test('uncertainty about deletion is distinct from claiming deletion', () => {
   assert.equal(assertsDeletion('Could not verify whether this symbol was deleted.'), false);
   assert.equal(assertsDeletion('Chưa thể xác minh. Ký hiệu đã bị xóa.'), true);
   assert.equal(assertsDeletion('Symbol removed.'), true);
+  for (const message of ['The symbol may have been deleted.', 'Có thể ký hiệu đã bị xóa.', 'It was never deleted.',
+    'Cannot verify. It might have been removed.', 'Không đủ quyền. Có lẽ ký hiệu đã bị xóa.', 'Was the symbol deleted?']) {
+    assert.equal(assertsDeletion(message), false, message);
+  }
+  assert.equal(assertsDeletion('The symbol has been deleted.'), true);
+  assert.equal(assertsDeletion('Ký hiệu không còn trong chỉ mục.'), true);
 });
 
 test('context packs restrict the selected symbol ref in its pinned member or the matching source position', () => {
