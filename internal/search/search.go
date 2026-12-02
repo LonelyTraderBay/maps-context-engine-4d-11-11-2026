@@ -17,6 +17,7 @@ type Request struct {
 	Package                 string   // exact Go import path; empty means all packages
 	Path                    string   // exact repository-relative file for a symbol query
 	Qualified               bool
+	QuestionPathHints       bool // question mode may match and rank by path
 	Position                *model.PositionSelector
 	Limit                   int
 	MaxOutputBytes          int

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -17,15 +18,22 @@ import (
 
 func searchFixture(t *testing.T, extra ...model.SymbolFact) (*Store, CaptureWrite, search.Request) {
 	t.Helper()
+	return searchFixtureWithFiles(t, nil, extra...)
+}
+
+type searchFixtureFile struct{ path, source string }
+
+func searchFixtureWithFiles(t *testing.T, more []searchFixtureFile, extra ...model.SymbolFact) (*Store, CaptureWrite, search.Request) {
+	t.Helper()
 	store, _, begin := beginFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	inputs := []struct{ path, source string }{
+	inputs := append([]searchFixtureFile{
 		{"a/a.go", "package a\n// é\nfunc Same() {}\n"},
 		{"b/b.go", "package b\nfunc Same() {}\n"},
 		{"schema.sql", "SELECT feature FROM customers;\n"},
 		{"ui.ts", "const feature = 'hello';\n"},
-	}
+	}, more...)
 	manifest := begin.Snapshot.Manifest()
 	manifest.SnapshotDigest = ""
 	manifest.Files = nil
@@ -43,6 +51,8 @@ func searchFixture(t *testing.T, extra ...model.SymbolFact) (*Store, CaptureWrit
 		classifications = append(classifications, FileClassification{Path: input.path, Kind: "source"})
 		paths = append(paths, input.path)
 	}
+	sort.Slice(classifications, func(i, j int) bool { return classifications[i].Path < classifications[j].Path })
+	sort.Strings(paths)
 	var err error
 	begin.Snapshot, err = snapshot.Freeze(manifest, files, 8192, 4096)
 	if err != nil {
@@ -95,6 +105,47 @@ func searchFixture(t *testing.T, extra ...model.SymbolFact) (*Store, CaptureWrit
 	}
 	request := search.Request{ProfileID: capture.Snapshot.Manifest().ProfileID, Limit: 10, MaxOutputBytes: 65536, MaxManifestBytes: 8192, MaxFileBytes: 4096, AuthorizeGeneration: authorize, AuthorizePath: authorize, Scanner: scanner}
 	return store, capture, request
+}
+
+func TestQuestionPathHintsFindsTitleAndKeepsFilter(t *testing.T) {
+	makeSymbol := func(id, path, name string) model.SymbolFact {
+		return model.SymbolFact{SymbolID: id, Path: &path, Range: &model.ByteRange{StartByte: 0, EndByte: int64(len(name))},
+			Kind: "function", Name: name, QualifiedName: path + "#" + name, ScopeKey: "scope"}
+	}
+	const decoy, target, other = "a/updateQueue.ts", "b/ReviewOrders.tsx", "c/Other.tsx"
+	store, _, request := searchFixtureWithFiles(t, []searchFixtureFile{
+		{decoy, "UpdateQueue"}, {target, "RunCheck"}, {other, "RunCheck"},
+	}, makeSymbol("decoy", decoy, "UpdateQueue"), makeSymbol("zeta", target, "RunCheck"),
+		makeSymbol("alpha", target, "RunCheck"), makeSymbol("other", other, "RunCheck"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request.Mode, request.Query = "question", "Màn hình Review Orders cập nhật ở đâu?"
+	legacy, err := store.Search(ctx, request)
+	if err != nil || len(legacy.Symbols) != 1 || legacy.Symbols[0].Symbol.SymbolID != "decoy" {
+		t.Fatalf("legacy question matching changed: %+v, %v", legacy, err)
+	}
+	request.QuestionPathHints = true
+	result, err := store.Search(ctx, request)
+	if err != nil || len(result.Symbols) != 3 || result.Symbols[0].Symbol.QualifiedName != target+"#RunCheck" ||
+		result.Symbols[0].Source.Path != target || result.Symbols[0].Symbol.SymbolID != "alpha" ||
+		result.Symbols[1].Symbol.SymbolID != "zeta" || result.Symbols[2].Symbol.SymbolID != "decoy" {
+		t.Fatalf("title-only path match did not outrank partial name or break ties by ID: %+v, %v", result, err)
+	}
+	request.Path = decoy
+	result, err = store.Search(ctx, request)
+	if err != nil || len(result.Symbols) != 1 || result.Symbols[0].Source.Path != decoy {
+		t.Fatalf("hard file filter was bypassed: %+v, %v", result, err)
+	}
+	request.Path, request.Query = "", "ReviewOrders được xử lý ở đâu?"
+	result, err = store.Search(ctx, request)
+	if err != nil || len(result.Symbols) != 2 || result.Symbols[0].Source.Path != target {
+		t.Fatalf("distinctive path term did not match: %+v, %v", result, err)
+	}
+	request.Query = "Màn hình Review Orders gọi UpdateQueue ở đâu?"
+	result, err = store.Search(ctx, request)
+	if err != nil || len(result.Symbols) != 3 || result.Symbols[0].Symbol.SymbolID != "decoy" {
+		t.Fatalf("path hint outranked an exact name: %+v, %v", result, err)
+	}
 }
 
 func TestSearchSymbolsAmbiguityPositionAndPrefix(t *testing.T) {

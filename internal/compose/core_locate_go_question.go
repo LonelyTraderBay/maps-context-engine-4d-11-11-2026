@@ -45,7 +45,7 @@ func (b *CoreBackend) locateGoEvidence(ctx context.Context, principal app.CorePr
 	}
 	if request.Match == "question" {
 		options.MaxOutputBytes = min(options.MaxOutputBytes, 24<<10)
-		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest)
+		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, "")
 		if err != nil || blocks != nil {
 			return blocks, err
 		}
@@ -132,7 +132,7 @@ func appendGoLocateGap(response *model.Response, code, reason string) {
 }
 
 func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCallOptions, scope ScopeObservation,
-	request search.Request) ([][]byte, error) {
+	request search.Request, relationFocus string) ([][]byte, error) {
 	member := scope.Vector.Members[0]
 	query := search.NewGoQuestion(request.Query)
 	if err := request.Scanner.CheckContent([]byte(request.Query)); err != nil {
@@ -154,6 +154,8 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 	for _, file := range files {
 		if utf8.Valid(file.Bytes) {
 			sources = append(sources, search.GoQuestionFile{Path: file.Path, Bytes: file.Bytes})
+			file.WorktreeID, file.IndexIncarnation = generation.Identity.WorktreeID, generation.Identity.Incarnation
+			file.ProfileID, file.GenerationID, file.SnapshotDigest = generation.ProfileID, generation.GenerationID, generation.SnapshotDigest
 			byPath[file.Path] = file
 		}
 	}
@@ -162,8 +164,12 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 		return nil, err
 	}
 	var snippets []model.LocatedExcerpt
-	paths := make(map[string]bool)
-	var hits []search.TextHit
+	result := search.Result{WorktreeID: generation.Identity.WorktreeID, IndexIncarnation: generation.Identity.Incarnation,
+		ProfileID: generation.ProfileID, GenerationID: generation.GenerationID, SnapshotDigest: generation.SnapshotDigest}
+	limit := min(locateEvidenceRootLimit, request.Limit)
+	rootIDs := make(map[string]bool)
+	rootPaths := make(map[string]bool)
+	unproven := false
 	for _, section := range sections {
 		file := byPath[section.Path]
 		bounds, line := numberedSourceLines(file.Bytes, section.Range, 56)
@@ -173,15 +179,42 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 		ref := model.SourceRef{WorktreeID: member.WorktreeID, ProfileID: member.ProfileID, GenerationID: member.GenerationID,
 			Path: file.Path, ContentHash: file.ContentHash, Range: bounds}
 		snippets = append(snippets, model.LocatedExcerpt{SourceRef: ref, StartLine: line, Content: string(file.Bytes[bounds.StartByte:bounds.EndByte])})
-		if !paths[file.Path] && len(hits) < request.Limit {
-			paths[file.Path] = true
-			hits = append(hits, search.TextHit{Path: file.Path, ContentHash: file.ContentHash, EvidenceKind: "text_match"})
+		if relationFocus == "" {
+			continue
+		}
+		hit, ok, err := b.resolveGoQuestionSymbol(ctx, request, section, file)
+		if err != nil {
+			return nil, coreStoreError(err)
+		}
+		if !ok {
+			unproven = true
+			continue
+		}
+		rootPaths[file.Path] = true
+		if !rootIDs[hit.Symbol.SymbolID] {
+			rootIDs[hit.Symbol.SymbolID] = true
+			if len(result.Symbols) == limit {
+				result.Truncated = true
+			} else {
+				result.Symbols = append(result.Symbols, hit)
+			}
 		}
 	}
 	if len(snippets) == 0 {
 		return nil, nil
 	}
-	response, err := locateResponse(options, scope.Vector, search.LocatePage{Result: search.Result{Text: hits}})
+	for _, snippet := range snippets {
+		if len(result.Symbols)+len(result.Text) == limit {
+			break
+		}
+		ref := snippet.SourceRef
+		if !rootPaths[ref.Path] {
+			rootPaths[ref.Path] = true
+			result.Text = append(result.Text, search.TextHit{Path: ref.Path, ContentHash: ref.ContentHash, EvidenceKind: "text_match"})
+		}
+	}
+	result.Ambiguous = len(result.Symbols) > 1 || result.Truncated
+	response, err := locateResponse(options, scope.Vector, search.LocatePage{Result: result})
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +223,52 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 	if limited {
 		appendGoLocateGap(&response, "GO_SOURCE_DISCOVERY_LIMIT", "The source scan was limited to a bounded part of the selected generation.")
 	}
+	if relationFocus != "" {
+		if unproven {
+			appendGoLocateGap(&response, "LOCATE_RELATION_UNPROVEN", "At least one ranked section did not match a unique indexed symbol covering its full range.")
+		}
+		appendLocateRelationAmbiguity(&response, result)
+	}
 	return fitGoLocateExcerpts(response, snippets)
+}
+
+func (b *CoreBackend) resolveGoQuestionSymbol(ctx context.Context, request search.Request, section search.GoQuestionSection, file index.PublishedFile) (search.SymbolHit, bool, error) {
+	if request.ProfileID != file.ProfileID || request.GenerationID != file.GenerationID ||
+		section.Path != file.Path || request.Path != "" && request.Path != file.Path {
+		return search.SymbolHit{}, false, ErrScopeChanged
+	}
+	span := section.Range
+	if span.StartByte < 0 || span.EndByte <= span.StartByte || span.EndByte > int64(len(file.Bytes)) {
+		return search.SymbolHit{}, false, nil
+	}
+	request.Mode, request.Query, request.Path, request.Qualified = "position", "", "", false
+	request.Position = &model.PositionSelector{Kind: "source_position", Path: file.Path,
+		ContentHash: file.ContentHash, ByteOffset: span.StartByte}
+	// Other symbols at the start byte may end before the section. Examine
+	// every match within the store limit before asserting a unique owner.
+	request.Limit = 100
+	result, err := b.Reader.Index.Search(ctx, request)
+	if err != nil {
+		return search.SymbolHit{}, false, err
+	}
+	if result.WorktreeID != file.WorktreeID || result.IndexIncarnation != file.IndexIncarnation ||
+		result.ProfileID != file.ProfileID || result.GenerationID != file.GenerationID || result.SnapshotDigest != file.SnapshotDigest {
+		return search.SymbolHit{}, false, ErrScopeChanged
+	}
+	if result.Truncated {
+		return search.SymbolHit{}, false, nil
+	}
+	var match search.SymbolHit
+	for _, hit := range result.Symbols {
+		if ref := hit.Source; ref != nil && ref.Path == file.Path && ref.ContentHash == file.ContentHash &&
+			ref.Range.StartByte <= span.StartByte && ref.Range.EndByte >= span.EndByte {
+			if match.Source != nil {
+				return search.SymbolHit{}, false, nil
+			}
+			match = hit
+		}
+	}
+	return match, match.Source != nil, nil
 }
 
 func fitGoLocateExcerpts(response model.Response, snippets []model.LocatedExcerpt) ([][]byte, error) {

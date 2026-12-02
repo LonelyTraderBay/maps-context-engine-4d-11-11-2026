@@ -3,6 +3,7 @@ package compose
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/contextpack"
@@ -14,6 +15,7 @@ import (
 const locateExcerptLimit = 24
 const locateEvidenceBudget = 20 << 10
 const locateRouteEvidenceBudget = 8 << 10
+const locateEvidenceRootLimit = 3
 
 var locateEvidenceRelations = []string{
 	"ROUTE_COMPONENT", "RENDERS_COMPONENT", "RENDERS_JSX", "BINDS_EVENT",
@@ -27,6 +29,7 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		return nil, app.ErrCoreInput
 	}
 	routeOnly := request.Focus == "route"
+	relationFocus := request.RelationFocus != ""
 	goQuestion := request.Match == "question" && !routeOnly && scope.Binding.Profile != nil && len(request.Kinds) == 0 && request.Package == nil
 	budget := int64(locateEvidenceBudget)
 	if goQuestion {
@@ -39,7 +42,7 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	member := scope.Vector.Members[0]
 	searchRequest.ProfileID, searchRequest.GenerationID = member.ProfileID, member.GenerationID
 	searchRequest.Mode, searchRequest.Query = "exact", *request.Query
-	searchRequest.Limit = int(min(3, request.Limit))
+	searchRequest.Limit = int(min(locateEvidenceRootLimit, request.Limit))
 	searchRequest.Kinds = request.Kinds
 	if request.Path != nil {
 		searchRequest.Path = *request.Path
@@ -54,8 +57,8 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		return b.Authority.boundPath(ctx, principal, scope.Binding.Policy, name)
 	}
 	searchRequest.AuthorizePath = checkPath
-	if goQuestion {
-		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest)
+	if goQuestion && !relationFocus {
+		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, "")
 		if err != nil || blocks != nil {
 			return blocks, err
 		}
@@ -72,10 +75,16 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		}
 		if len(result.Symbols) == 0 {
 			searchRequest.Mode, searchRequest.Query = "question", *request.Query
-			result, err = b.Reader.Index.Search(ctx, searchRequest)
+			if goQuestion && relationFocus {
+				blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, request.RelationFocus)
+				if err != nil || blocks != nil {
+					return blocks, err
+				}
+			}
+			result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
 		}
 	} else {
-		result, err = b.Reader.Index.Search(ctx, searchRequest)
+		result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
 	}
 	if err != nil {
 		return nil, coreStoreError(err)
@@ -89,8 +98,12 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	if err != nil {
 		return nil, err
 	}
-	response.Coverage.ScopeDescription = "Numbered excerpts from a bounded static neighborhood."
-	appendGraphGap(&response, "BOUNDED_EVIDENCE", "Source excerpts cover selected indexed relations and declarations. Further results may exist.")
+	if relationFocus {
+		response.Coverage.ScopeDescription = "Candidate declarations from the published index."
+	} else {
+		response.Coverage.ScopeDescription = "Numbered excerpts from a bounded static neighborhood."
+		appendGraphGap(&response, "BOUNDED_EVIDENCE", "Source excerpts cover selected indexed relations and declarations. Further results may exist.")
+	}
 	if searchRequest.Mode == "question" {
 		appendGraphGap(&response, "LEXICAL_CANDIDATES", "Question matching ranks likely symbols. Check source before relying on a match.")
 	}
@@ -99,6 +112,10 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	}
 	if result.Truncated {
 		appendGraphGap(&response, "CANDIDATES_LIMITED", "Narrow the lookup by file or symbol kind.")
+	}
+	if relationFocus {
+		appendLocateRelationAmbiguity(&response, result)
+		return encodeResponse(response)
 	}
 	data := response.Data.(model.LocateData)
 	groups := make([][]model.LocatedExcerpt, 0, len(result.Symbols))
@@ -166,6 +183,28 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 			return blocks, err
 		}
 		data.Excerpts = data.Excerpts[:len(data.Excerpts)-1]
+	}
+}
+
+func (b *CoreBackend) searchLocateEvidenceSymbols(ctx context.Context, request search.Request, relationFocus bool) (search.Result, error) {
+	request.Limit = min(locateEvidenceRootLimit, request.Limit)
+	if relationFocus {
+		request.QuestionPathHints = request.Mode == "question"
+		if request.Mode == "exact" && strings.ContainsAny(request.Query, ".#") {
+			request.Qualified = true
+			result, err := b.Reader.Index.Search(ctx, request)
+			if err != nil || len(result.Symbols) != 0 || result.Truncated {
+				return result, err
+			}
+			request.Qualified = false
+		}
+	}
+	return b.Reader.Index.Search(ctx, request)
+}
+
+func appendLocateRelationAmbiguity(response *model.Response, result search.Result) {
+	if result.Ambiguous {
+		appendGraphGap(response, "LOCATE_RELATION_AMBIGUOUS", "More than one indexed symbol may match. Narrow by file or use a qualified name.")
 	}
 }
 
