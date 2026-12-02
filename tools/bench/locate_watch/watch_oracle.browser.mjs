@@ -70,6 +70,26 @@ export function assertsDeletion(message, inSourcePane = false) {
   return selectionDeleted.test(message) || (inSourcePane && paneDeleted.test(message));
 }
 
+export async function waitForResetNotice(notices, reason, timeout = 4000) {
+  const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
+  const deadline = performance.now() + timeout;
+  do {
+    const visible = await notices.evaluateAll(elements => elements.map(el => ({
+      text: el.innerText.trim(), inSourcePane: !!el.closest('#source-pane'),
+    })));
+    const deleted = visible.find(n => assertsDeletion(n.text, n.inSourcePane));
+    const uncertain = visible.find(n => uncertainText.test(n.text));
+    const expected = reason === 'deleted' ? deleted : uncertain;
+    if (expected) {
+      assert.ok(!(reason === 'deleted' ? uncertain : deleted), 'contradictory selection notice');
+      return expected.text;
+    }
+    if (performance.now() >= deadline) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (true);
+  assert.fail('missing visible ' + reason + ' notice');
+}
+
 const api = '/api/explorer/v1';
 const digest = body => createHash('sha256').update(body).digest('hex');
 const isOverview = q => q?.root?.kind === 'workspace' && q.node_limit != null &&
@@ -400,19 +420,13 @@ async function run() {
         await checkClosed('deleted');
       }
       async function checkClosed(reason) {
-        const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
         const notices = page.locator('[role=alert]:visible, [role=status]:visible, .notice:visible, #source-pane .empty:visible');
-        const deleted = notices.filter({ hasText: selectionDeleted }).or(
-          notices.and(pane.locator('*')).filter({ hasText: paneDeleted }));
-        const uncertain = notices.filter({ hasText: uncertainText });
-        const matched = reason === 'deleted' ? deleted : uncertain;
         try {
-          await matched.first().waitFor({ timeout: 4000 });
+          await waitForResetNotice(notices, reason);
         } finally {
           Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
-            expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
+            expectedState: reason, notices: await notices.allInnerTexts() });
         }
-        const text = await matched.first().innerText();
         const selectedLabel = await label();
         assert.equal(selectedLabel, 'Workspace đã chọn');
         for (const id of [scope.members[0].generation_id, worktree, profile]) {
@@ -420,7 +434,7 @@ async function run() {
         }
         assert.equal(await pane.count(), 1);
         assert.equal(await pane.locator('.source-code, .file-path, .digest').count(), 0, 'clear old source and metadata');
-        assert.equal(await (reason === 'uncertain' ? deleted : uncertain).count(), 0, 'contradictory selection notice');
+        const text = await waitForResetNotice(notices, reason, 0);
         Object.assign(stage, { selected: selectedLabel, displayed: null, message: text });
       }
       if (phase === 'delete') evidence.passed = true;

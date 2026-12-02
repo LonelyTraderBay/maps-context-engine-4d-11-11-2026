@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import { selectionLocator } from '../../../web/explorer/src/shell/context_locator.ts';
-import { gradeSource, gradeRaceIDs, gradeRestriction, gradeRestrictedReset, targetsSelection, assertsDeletion } from './watch_oracle.browser.mjs';
+import { gradeSource, gradeRaceIDs, gradeRestriction, gradeRestrictedReset, targetsSelection, assertsDeletion, waitForResetNotice } from './watch_oracle.browser.mjs';
 
 const member = { worktree_id: 'tree', profile_id: 'profile', generation_id: 'new' };
 const ref = { ...member, path: 'file.ts', content_hash: 'a'.repeat(64), range: { start_byte: 1, end_byte: 9 } };
@@ -76,6 +77,24 @@ test('only an affirmative selection notice or a source-pane status proves deleti
     assert.equal(assertsDeletion(message), false, message);
     assert.equal(assertsDeletion(message, true), true, message);
   }
+});
+
+test('hidden descendants cannot establish or contradict a visible reset notice', {
+  skip: !process.env.MCE4D_WIN_EXPLORER_BROWSER,
+}, async t => {
+  const browser = await chromium.launch({ executablePath: process.env.MCE4D_WIN_EXPLORER_BROWSER });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<div role="status">Refresh complete. <span hidden>The selected symbol was deleted.</span></div>');
+  const notices = page.locator('[role=status]:visible');
+  await assert.rejects(waitForResetNotice(notices, 'deleted', 0), /missing visible/);
+  await page.locator('[role=status]').evaluate(el => { el.firstChild.textContent = 'Access denied. '; });
+  assert.equal(await waitForResetNotice(notices, 'uncertain', 0), 'Access denied.');
+  await page.locator('span').evaluate(el => { el.hidden = false; });
+  await assert.rejects(waitForResetNotice(notices, 'uncertain', 0), /contradictory/);
+  await page.setContent('<section id="source-pane"><div role="status">Loading</div></section>');
+  await page.evaluate(() => setTimeout(() => { document.querySelector('[role=status]').textContent = 'Deleted.'; }, 80));
+  assert.equal(await waitForResetNotice(notices, 'deleted', 2000), 'Deleted.');
 });
 
 test('context packs restrict the selected symbol ref in its pinned member or the matching source position', () => {
