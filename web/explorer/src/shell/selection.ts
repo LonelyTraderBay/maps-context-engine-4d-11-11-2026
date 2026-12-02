@@ -66,8 +66,8 @@ export function selectionReducer(state: Selection, action: SelectionAction): Sel
   }
 }
 
-export function retainGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
-  node: GraphNode | null, nodes: readonly GraphNode[]): GraphChoice | undefined {
+export function rebindGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
+  node: GraphNode | null) {
   if (!choice || choice.preview || choice.mappingSource || node?.ref.kind !== 'symbol' ||
       prior?.kind !== 'single' || next?.kind !== 'single' || prior.catalog_incarnation !== next.catalog_incarnation) return;
   const [from] = prior.members;
@@ -79,16 +79,24 @@ export function retainGraphChoice(prior: ScopeVector | null, next: ScopeVector |
       from.binding_revision !== to.binding_revision || from.record_epoch !== to.record_epoch ||
       from.service_id !== to.service_id) return;
 
-  const ref = node.ref;
   const source = node.source_refs[choice.source];
   if (!source) return;
+  return { ref: { ...node.ref, generation_id: to.generation_id, worktree_id: to.worktree_id,
+    profile_id: to.profile_id }, path: source.path, serviceID: to.service_id };
+}
+
+export function retainGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
+  node: GraphNode | null, nodes: readonly GraphNode[]): GraphChoice | undefined {
+  const target = rebindGraphChoice(prior, next, choice, node);
+  if (!target || !node) return;
+  const { ref, path } = target;
   const matches = nodes.filter(item => item.ref.kind === 'symbol' && item.ref.symbol_id === ref.symbol_id &&
     item.label === node.label && item.kind === node.kind);
   const [match] = matches;
   if (!match || matches.length !== 1) return;
   const location = match.source_refs.map((value, index) => ({ value, index })).filter(({ value }) =>
-    value.path === source.path && value.worktree_id === to.worktree_id && value.profile_id === to.profile_id &&
-    value.generation_id === to.generation_id);
+    value.path === path && value.worktree_id === ref.worktree_id && value.profile_id === ref.profile_id &&
+    value.generation_id === ref.generation_id);
   const [retained] = location;
   if (retained && location.length === 1) return { node: match.node_id, source: retained.index };
 }

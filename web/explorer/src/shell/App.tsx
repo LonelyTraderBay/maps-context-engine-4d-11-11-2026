@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
 import { createExplorerClient, ExplorerRequestError } from '../api/client.ts';
 import { sourceKey } from '../api/source.ts';
@@ -7,9 +7,9 @@ import { verifyScopeDigest } from '../index.ts';
 import { GraphPane } from './GraphPane.tsx';
 import { DirectoryPane } from './DirectoryPane.tsx';
 import { FlowRootSearch } from './FlowRootSearch.tsx';
-import { emptyGraph, extendNeighborhood, groupVariableEdges, hardNodes, loadGraph, loadNeighborhood } from './map.ts';
+import { emptyGraph, extendNeighborhood, groupVariableEdges, hardNodes, loadGraph, loadNeighborhood, readExactSymbol } from './map.ts';
 import type { DirectoryEntry, DisplayEdge, RelationDirection, RelationFilter } from './map.ts';
-import { selectionReducer, initialSelection, retainGraphChoice } from './selection.ts';
+import { selectionReducer, initialSelection, rebindGraphChoice, retainGraphChoice } from './selection.ts';
 import type { SelectionAction } from './selection.ts';
 import { explain, SourcePane } from './SourcePane.tsx';
 import { Splitter } from './Splitter.tsx';
@@ -38,6 +38,7 @@ export function App() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [watchSelectionNotice, setWatchSelectionNotice] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<StatusData | null>(null);
   const [scope, setScope] = useState<ScopeVector | null>(null);
   const [graph, setGraph] = useState(emptyGraph);
@@ -52,7 +53,8 @@ export function App() {
   const [flow, setFlow] = useState<{ scope: string; root: GraphNode } | null>(null);
   const [previewBookmark, setPreviewBookmark] = useState<{ scope: string; node: string | null } | null>(null);
   const [manualMappings, setManualMappings] = useState(false);
-  const [selection, dispatch] = useReducer(selectionReducer, initialSelection);
+  const [selection, setSelection] = useState(initialSelection);
+  const latestSelection = useRef(initialSelection);
   const [preparedSource, setPreparedSource] = useState<{ selectionID: string; content: string } | null>(null);
   const [preparedFlow, setPreparedFlow] = useState<{ key: string; content: string } | null>(null);
   const work = useRef<AbortController | null>(null);
@@ -61,6 +63,12 @@ export function App() {
   const flowButton = useRef<HTMLButtonElement | null>(null);
   const selectionOrder = useRef(0);
 
+  const dispatch = useCallback((action: SelectionAction) => {
+    // Keep user actions visible to the running Watch poll before React paints.
+    latestSelection.current = selectionReducer(latestSelection.current, action);
+    setSelection(latestSelection.current);
+  }, []);
+
   function beginSelection() {
     const revision = ++selectionOrder.current;
     return () => revision === selectionOrder.current;
@@ -68,6 +76,7 @@ export function App() {
 
   function manualSelection(action: SelectionAction) {
     selectionOrder.current++;
+    setWatchSelectionNotice(null);
     setPreparedSource(null);
     setPreparedFlow(null);
     setEdgeChoice(null);
@@ -90,6 +99,7 @@ export function App() {
     setManualMappings(false);
     setBusy(false);
     setError(message);
+    setWatchSelectionNotice(null);
     setWorkspace(null);
     setScope(null);
     setGraph(emptyGraph);
@@ -102,7 +112,7 @@ export function App() {
     setPreparedSource(null);
     setPreparedFlow(null);
     dispatch({ type: 'scope', digest: null });
-  }, [client]);
+  }, [client, dispatch]);
 
   const sessionError = useCallback((reason: unknown) => {
     if (reason instanceof ExplorerRequestError && reason.status === 401) {
@@ -118,6 +128,7 @@ export function App() {
       pollError.current = null;
       setBusy(true);
       setError(null);
+      setWatchSelectionNotice(null);
     }
     return job;
   }
@@ -385,7 +396,6 @@ export function App() {
   const pollWorkspace = useEffectEvent(async () => {
     if (work.current || document.hidden) return;
     const job = begin(false);
-    const order = selectionOrder.current;
     try {
       const { status, next } = await observeWorkspace(job);
       if (graphReady.current && next?.vector_digest === scope?.vector_digest && status.index_state === workspace?.index_state) {
@@ -394,9 +404,50 @@ export function App() {
         pollError.current = null;
         return;
       }
-      const page = next && status.index_state === 'published' ? await loadGraph(client, next, job.signal) : emptyGraph;
+      let page = next && status.index_state === 'published' ? await loadGraph(client, next, job.signal) : emptyGraph;
       job.signal.throwIfAborted();
-      const retain = order === selectionOrder.current ? retainGraphChoice(scope, next, chosen, node, page.nodes) : undefined;
+      let retain;
+      let selectionNotice = null;
+      while (next && status.index_state === 'published') {
+        const current = latestSelection.current;
+        const choice = current.history[current.position];
+        const previousNode = graph.nodes.find(item => item.node_id === choice?.node) ?? null;
+        retain = retainGraphChoice(scope, next, choice, previousNode, page.nodes);
+        const target = rebindGraphChoice(scope, next, choice, previousNode);
+        if (retain || !target) break;
+        const inOverview = page.nodes.some(item => item.ref.kind === 'symbol' && item.ref.symbol_id === target.ref.symbol_id);
+        const complete = page.coverage && page.cursor === null && page.pendingNodes === 0 && !page.viewportFull &&
+          !page.coverage.gaps.some(gap => gap.code === 'GRAPH_PROJECTION_LIMIT');
+        if (complete || inOverview || page.nodes.length >= hardNodes) {
+          selectionNotice = complete && !inOverview ? 'Ký hiệu không còn trong chỉ mục.' : 'Chưa xác minh được ký hiệu.';
+          break;
+        }
+        let exact;
+        let denied = false;
+        try {
+          exact = await readExactSymbol(client, next, target.ref, target.serviceID, job.signal);
+        } catch (reason) {
+          // Scope and session failures invalidate more than the selected symbol.
+          if (reason instanceof ExplorerRequestError) {
+            if (reason.status === 401 ||
+                ['CURSOR_INVALID', 'SNAPSHOT_EXPIRED', 'STORE_REPLACED'].includes(reason.code)) throw reason;
+            denied = reason.status === 403 && reason.code === 'ACCESS_DENIED';
+          }
+        }
+        job.signal.throwIfAborted();
+        if (denied) {
+          const observed = await observeWorkspace(job);
+          if (observed.next?.vector_digest !== next.vector_digest || observed.status.index_state !== status.index_state) return;
+        }
+        const latest = latestSelection.current;
+        if (choice !== latest.history[latest.position]) continue;
+        if (exact && !page.nodes.some(item => item.node_id === exact.node_id)) {
+          retain = retainGraphChoice(scope, next, choice, previousNode, [exact]);
+          if (retain) page = { ...page, nodes: [...page.nodes, exact] };
+        }
+        if (!retain) selectionNotice = 'Chưa xác minh được ký hiệu.';
+        break;
+      }
       discardScopeSelections();
       setPreview(false);
       setWorkspace(status);
@@ -407,6 +458,7 @@ export function App() {
       setFindingFlow(false);
       setBrowsing(Boolean(next && (browsing || fileFocus || page.coverage?.gaps.some(gap => gap.code === 'GRAPH_PROJECTION_LIMIT'))));
       setError(null);
+      setWatchSelectionNotice(selectionNotice);
       pollError.current = null;
       dispatch({ type: 'scope', digest: next?.vector_digest ?? null, ...(retain ? { retain } : {}) });
       graphReady.current = true;
@@ -514,6 +566,7 @@ export function App() {
             onClick={() => dispatch({ type: 'pane', value: 'right' })}>{exactFlow ? 'Flow và nguồn' : 'Nguồn'}</button>
         </nav>
       </div>
+      {watchSelectionNotice && !chosen && <p className="notice notice--partial" role="status">{watchSelectionNotice}</p>}
       <div className="workspace" data-pane={selection.compactPane}
         style={{ '--graph-share': width + '%' } as CSSProperties}>
         {findingFlow && scope ? <FlowRootSearch key={scope.vector_digest}
