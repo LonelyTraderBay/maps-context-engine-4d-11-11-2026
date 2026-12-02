@@ -76,7 +76,7 @@ async function run() {
   try {
     browser = await chromium.launch({ executablePath: process.argv[2], headless: true });
     const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
-    let armed, restricted;
+    let armed, observedScope;
     const injected = new WeakSet();
     const appLookups = [];
     await context.route('**/*', async route => {
@@ -84,15 +84,13 @@ async function run() {
       const at = new URL(req.url());
       if (at.origin !== base.origin) return route.abort();
       const q = req.postDataJSON();
-      if (armed && at.pathname === api + '/workspace' && req.method() === 'GET') {
-        const response = await route.fetch();
-        if (response.ok()) {
-          const { scope } = await response.json();
-          const member = scope?.members?.[0];
-          if (scope?.members?.length === 1 && member.worktree_id === worktree && member.profile_id === profile &&
-              member.generation_id !== armed.prior) restricted = { ...armed, member, digest: scope.vector_digest };
-        }
-        return route.fulfill({ response });
+      let restricted;
+      const target = armed;
+      if (target && q && !isOverview(q) && observedScope) {
+        const scope = await observedScope;
+        const member = scope?.members?.[0];
+        if (scope?.members?.length === 1 && member.worktree_id === worktree && member.profile_id === profile &&
+            member.generation_id !== target.prior) restricted = { ...target, member, digest: scope.vector_digest };
       }
       if (restricted && targetsSelection(restricted, at.pathname, q)) {
         const headers = { ...req.headers() };
@@ -137,6 +135,9 @@ async function run() {
     });
     page.on('response', r => {
       const path = new URL(r.url()).pathname;
+      if (scenario === 'restricted' && path === api + '/workspace' && r.ok()) {
+        observedScope = r.json().then(reply => reply.scope, () => null);
+      }
       if (r.status() === 403 && injected.has(r.request())) {
         appLookups.push({ route: path, request: r.request().postDataJSON(), status: r.status() });
       }
@@ -318,7 +319,7 @@ async function run() {
           stage.restriction.targetLookups = gradeRestriction({ member: scope.members[0], digest: scope.vector_digest,
             id: target.ref.symbol_id, label: target.label, path: file.path, range: target.source_refs[0].range,
             hash: target.source_refs[0].content_hash }, appLookups);
-          armed = restricted = null;
+          armed = null;
           await openFile(file.path);
           const [freshRequest] = await Promise.all([
             page.waitForRequest(r => new URL(r.url()).pathname === api + '/source/read' &&
