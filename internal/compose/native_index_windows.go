@@ -153,7 +153,8 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 				return plan, err
 			}
 		}
-		if (facts != nil || reuseDart || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") && !full {
+		reuseGoSyntaxWatch := watch && binding.Profile != nil && binding.Profile.AnalysisMode == "syntax"
+		if !full && (facts != nil || reuseDart || reuseGoSyntaxWatch || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") {
 			// Recheck the capture before writing a receipt. If a save
 			// arrived during this scan, reconcile it on the next poll.
 			plan.Reuse = func(store *index.Store) (NativeIndexProgress, bool, error) {

@@ -240,7 +240,7 @@ func testPackagedWindowsIndex(t *testing.T, ctx context.Context, bin, installati
 				windowsLanguageSource{"marker.go", "PublishMarker", source}, driver)
 		})
 	}
-	testPackagedWindowsWatch(t, ctx, bin, installation, worktree, profile, changedPath, unchangedText)
+	testPackagedWindowsWatch(t, ctx, bin, installation, worktree, profile, changedPath, unchangedText, restored.Scope.Members[0].GenerationID)
 	if raw := query("locate", `{"mode":"symbol","query":"WatchMarker","limit":4}`); !bytes.Contains(raw, []byte("WatchMarker")) {
 		t.Fatalf("last watch generation did not survive process exit: %s", raw)
 	}
@@ -420,7 +420,7 @@ func testPackagedWindowsGoExplorerWatch(t *testing.T, parent context.Context, bi
 	t.Log("Go Explorer fixture observed add/edit/delete, preserved file size and mtime on edit, and restored source/Git hashes")
 }
 
-func testPackagedWindowsWatch(t *testing.T, ctx context.Context, bin, installation, worktree, profile, path, oldText string) {
+func testPackagedWindowsWatch(t *testing.T, ctx context.Context, bin, installation, worktree, profile, path, oldText, generation string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
@@ -430,6 +430,18 @@ func testPackagedWindowsWatch(t *testing.T, ctx context.Context, bin, installati
 	if err != nil {
 		t.Fatal(err)
 	}
+	control := filepath.Join(installation, "control", "worktrees", worktree)
+	authority := filepath.Join(control, "index-wal", "wal-authority.log")
+	head := filepath.Join(control, "index-control", "wal-head.log")
+	readLog := func(path string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	initialAuthority, initialHead := readLog(authority), readLog(head)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -440,8 +452,17 @@ func testPackagedWindowsWatch(t *testing.T, ctx context.Context, bin, installati
 		}
 	}()
 	lines := bufio.NewScanner(stderr)
-	if !lines.Scan() || !strings.Contains(lines.Text(), "unchanged ") {
-		t.Fatalf("watch did not begin with the restored generation: %s, %v", lines.Text(), lines.Err())
+	for poll := 1; poll <= 2; poll++ {
+		if !lines.Scan() || !strings.HasPrefix(lines.Text(), "mce4d: unchanged ") ||
+			!strings.Contains(lines.Text(), "; generation "+generation+"; syntax partial") {
+			t.Fatalf("idle poll %d did not reuse the restored syntax generation: %s, %v", poll, lines.Text(), lines.Err())
+		}
+		if current := readLog(authority); !bytes.Equal(initialAuthority, current) {
+			t.Errorf("idle poll %d changed WAL authority bytes (length %d to %d)", poll, len(initialAuthority), len(current))
+		}
+		if current := readLog(head); !bytes.Equal(initialHead, current) {
+			t.Errorf("idle poll %d changed WAL head bytes (length %d to %d)", poll, len(initialHead), len(current))
+		}
 	}
 	if err := os.WriteFile(path, []byte(oldText+"func WatchMarker() {}\n"), 0600); err != nil {
 		t.Fatal(err)
