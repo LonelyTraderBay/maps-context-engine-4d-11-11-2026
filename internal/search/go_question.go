@@ -26,6 +26,15 @@ type GoQuestionFile struct {
 type GoQuestionSection struct {
 	Path  string
 	Range model.ByteRange
+	Owner *GoQuestionOwner
+}
+
+// GoQuestionOwner is the enclosing function or method from the same parse
+// as a section. The indexed symbol uses the identifier range.
+type GoQuestionOwner struct {
+	Name, Kind  string
+	Declaration model.ByteRange
+	Identifier  model.ByteRange
 }
 
 type GoQuestion struct {
@@ -159,7 +168,15 @@ func (q GoQuestion) Sections(ctx context.Context, files []GoQuestionFile, limit 
 				continue
 			}
 			units++
+			var owner *GoQuestionOwner
 			if fn, ok := decl.(*ast.FuncDecl); ok {
+				kind := "function"
+				if fn.Recv != nil {
+					kind = "method"
+				}
+				owner = &GoQuestionOwner{Name: fn.Name.Name, Kind: kind,
+					Declaration: model.ByteRange{StartByte: int64(start), EndByte: int64(end)},
+					Identifier:  model.ByteRange{StartByte: int64(set.Position(fn.Name.Pos()).Offset), EndByte: int64(set.Position(fn.Name.End()).Offset)}}
 				id := localGoName{dir: path.Dir(file.Path), pkg: parsed.Name.Name}
 				if fn.Recv == nil {
 					name := id
@@ -199,7 +216,7 @@ func (q GoQuestion) Sections(ctx context.Context, files []GoQuestionFile, limit 
 				}
 				if len(words) != 0 && score > 0 {
 					candidates = append(candidates, goSectionScore{
-						GoQuestionSection: GoQuestionSection{Path: file.Path, Range: span},
+						GoQuestionSection: GoQuestionSection{Path: file.Path, Range: span, Owner: owner},
 						unit:              units, score: score, words: words,
 					})
 				}

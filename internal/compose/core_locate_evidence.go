@@ -3,6 +3,8 @@ package compose
 import (
 	"context"
 	"errors"
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
@@ -75,13 +77,13 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		}
 		if len(result.Symbols) == 0 {
 			searchRequest.Mode, searchRequest.Query = "question", *request.Query
-			if goQuestion && relationFocus {
+			result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
+			if err == nil && goQuestion && relationFocus && !hasLocateScreenCandidate(searchRequest.Query, result) {
 				blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, request.RelationFocus)
 				if err != nil || blocks != nil {
 					return blocks, err
 				}
 			}
-			result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
 		}
 	} else {
 		result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
@@ -200,6 +202,23 @@ func (b *CoreBackend) searchLocateEvidenceSymbols(ctx context.Context, request s
 		}
 	}
 	return b.Reader.Index.Search(ctx, request)
+}
+
+func hasLocateScreenCandidate(question string, result search.Result) bool {
+	if len(result.Symbols) == 0 || result.Symbols[0].Source == nil {
+		return false
+	}
+	name := strings.ToLower(result.Symbols[0].Source.Path)
+	ext := path.Ext(name)
+	switch ext {
+	case ".ts", ".tsx", ".cts", ".mts":
+	default:
+		return false
+	}
+	terms, titles := search.QuestionTerms(question)
+	stem := strings.TrimSuffix(path.Base(name), ext)
+	return slices.ContainsFunc(titles, func(title string) bool { return strings.Contains(name, title) }) ||
+		slices.ContainsFunc(terms, func(term search.QuestionTerm) bool { return term.IsPathHint() && term.Text == stem })
 }
 
 func appendLocateRelationAmbiguity(response *model.Response, result search.Result) {

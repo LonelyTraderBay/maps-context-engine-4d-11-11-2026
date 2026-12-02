@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/search"
 )
@@ -53,7 +52,7 @@ func questionSymbolOrder(question string, pathHints bool) (predicate string, fil
 		orderArgs = append(orderArgs, term.Text, term.Weight+8, term.Text, term.Weight, term.Text)
 		if pathHints {
 			exactNames = append(exactNames, term.Text)
-			if utf8.RuneCountInString(term.Text) >= 6 {
+			if term.IsPathHint() {
 				matches = append(matches, "instr(lower(s.path),?)>0")
 				filterArgs = append(filterArgs, term.Text)
 				scores = append(scores, "CASE WHEN instr(lower(s.path),?)>0 THEN 12 ELSE 0 END")

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	golanganalysis "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/analysis/golang"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/catalog"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
@@ -65,7 +66,7 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 		if err != nil || result.Ambiguous || len(result.Symbols) != 1 || result.Symbols[0].Source.Path != request.Path {
 			t.Fatalf("a file filter did not disambiguate: %+v, %v", result, err)
 		}
-		request.Path, request.Query = "", "unique.Probe"
+		request.Path, request.Query = "", "example.invalid/fixture/unique.Probe"
 		result, err = backend.searchLocateEvidenceSymbols(ctx, request, true)
 		if err != nil || result.Ambiguous || len(result.Symbols) != 1 || result.Symbols[0].Symbol.QualifiedName != request.Query {
 			t.Fatalf("qualified lookup did not disambiguate: %+v, %v", result, err)
@@ -83,19 +84,36 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 			t.Fatalf("literal route lost priority: %+v, %+v", data, coverage)
 		}
 	})
+	t.Run("screen path matching precedes generic Go matches", func(t *testing.T) {
+		for _, question := range []string{"Màn hình Review Orders cập nhật giá trị magic ở đâu?", "ReviewOrders cập nhật giá trị magic ở đâu?"} {
+			lookup := model.LocateRequest{Mode: "evidence", Match: "question", Query: &question, Limit: 3}
+			_, coverage := locate(t, lookup)
+			if !hasGap(coverage.Gaps, "GO_QUESTION_CANDIDATES") {
+				t.Fatalf("fixture needs a competitive Go match: %+v", coverage)
+			}
+			lookup.RelationFocus = "dependencies"
+			data, coverage := locate(t, lookup)
+			if len(data.Candidates) != 1 || data.Candidates[0].QualifiedName != "ReviewOrders.tsx#RunScreen" ||
+				hasGap(coverage.Gaps, "GO_QUESTION_CANDIDATES") {
+				t.Fatalf("a generic Go match hid the screen candidate for %q: %+v, %+v", question, data, coverage)
+			}
+		}
+	})
 	t.Run("Go position and snippet fallback", func(t *testing.T) {
 		for _, tc := range []struct {
-			path, refKind string
-			unproven      bool
+			path, refKind, phrase string
+			unproven              bool
 		}{
-			{"unique.go", "symbol", false},
-			{"short.go", "file", true},
-			{"overlap.go", "file", true},
-			{"unindexed.go", "file", true},
+			{"unique.go", "symbol", "deep anchor payload", false},
+			{"method.go", "symbol", "method anchor findings", false},
+			{"short.go", "file", "magic probe value", true},
+			{"overlap.go", "file", "magic probe value", true},
+			{"unindexed.go", "file", "magic probe value", true},
+			{"constant.go", "file", "unowned crisp fragment", true},
 		} {
 			t.Run(tc.path, func(t *testing.T) {
 				request := request
-				request.Path, request.Query = tc.path, "Where is the magic probe value used?"
+				request.Path, request.Query = tc.path, "Where is the "+tc.phrase+" used?"
 				blocks, err := backend.locateGoQuestion(ctx, options, scope, request, "dependencies")
 				if err != nil || len(blocks) != 2 {
 					t.Fatalf("expected a question response: %d blocks, %v", len(blocks), err)
@@ -115,7 +133,8 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 				}
 				if len(got.Data.Candidates) != 1 || got.Data.Candidates[0].Ref.Kind != tc.refKind ||
 					len(got.Data.Excerpts) != 1 || got.Data.Excerpts[0].SourceRef.Path != tc.path ||
-					!strings.Contains(got.Data.Excerpts[0].Content, "func Probe()") ||
+					!strings.Contains(got.Data.Excerpts[0].Content, tc.phrase) ||
+					tc.path == "unique.go" && strings.Contains(got.Data.Excerpts[0].Content, "func Probe()") ||
 					hasGap(got.Coverage.Gaps, "LOCATE_RELATION_UNPROVEN") != tc.unproven || len(got.Data.Relations) != 0 {
 					t.Fatalf("unexpected Go root or fallback snippet: %s", blocks[0])
 				}
@@ -131,8 +150,17 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		const fileStart = int64(len("package fixture\n"))
-		section := search.GoQuestionSection{Path: file.Path, Range: model.ByteRange{StartByte: fileStart, EndByte: int64(len(file.Bytes)) - 1}}
+		sections, err := search.NewGoQuestion("Where is the deep anchor payload used?").Sections(ctx,
+			[]search.GoQuestionFile{{Path: file.Path, Bytes: file.Bytes}}, 1)
+		if err != nil || len(sections) != 1 || sections[0].Range.StartByte <= int64(len("package fixture\nfunc Probe")) {
+			t.Fatalf("fixture needs a body-only window: %+v, %v", sections, err)
+		}
+		section := sections[0]
+		hit, ok, err := backend.resolveGoQuestionSymbol(ctx, request, section, file)
+		if err != nil || !ok || hit.Source == nil || hit.Source.Range.EndByte >= section.Range.StartByte ||
+			string(file.Bytes[hit.Source.Range.StartByte:hit.Source.Range.EndByte]) != "Probe" {
+			t.Fatalf("body window did not resolve to its indexed identifier: %+v, %t, %v", hit, ok, err)
+		}
 		staleGeneration := file
 		staleGeneration.GenerationID = "66666666-6666-4666-8666-666666666666"
 		if _, ok, err := backend.resolveGoQuestionSymbol(ctx, request, section, staleGeneration); ok || !errors.Is(err, ErrScopeChanged) {
@@ -163,7 +191,6 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	t.Helper()
 	const worktree, generation, job = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
 	const source = "package fixture\nfunc Probe() string { return \"magic probe value\" }\n"
-	const start = int64(len("package fixture\n"))
 	const maxBytes = 8192
 	path := filepath.Join(t.TempDir(), "index.sqlite")
 	slashPath := filepath.ToSlash(path)
@@ -185,17 +212,34 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, digest := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	manifest := model.CaptureManifest{SchemaVersion: 1, WorktreeID: worktree, ProfileID: profile, PolicyDigest: digest,
-		ProviderDigest: strings.Repeat("c", 64), DependencyInputDigests: []string{}}
+	digest := strings.Repeat("b", 64)
+	profile := &model.GoProfile{SchemaVersion: 1, Language: "go", Goos: "windows", Goarch: "amd64",
+		BuildTags: []string{}, TestsEnabled: true, ModuleRoots: []string{"."}, ToolchainDigest: strings.Repeat("a", 64),
+		ProviderDigest: strings.Repeat("c", 64), ModuleMode: "readonly", AnalysisMode: "syntax", DependencyRoots: []string{}}
+	profileID, err := model.ProfileDigest(profile, maxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := model.CaptureManifest{SchemaVersion: 1, WorktreeID: worktree, ProfileID: profileID, PolicyDigest: digest,
+		ProviderDigest: profile.ProviderDigest, DependencyInputDigests: []string{}}
 	var files []snapshot.File
 	var classes []index.FileClassification
 	var symbols []model.SymbolFact
 	var relations []model.RelationFact
-	for _, path := range []string{"overlap.go", "routes.ts", "short.go", "unindexed.go", "unique.go"} {
+	for _, path := range []string{"ReviewOrders.tsx", "constant.go", "method.go", "overlap.go", "routes.ts", "short.go", "unindexed.go", "unique.go"} {
 		body, kind := source, "go"
-		if path == "routes.ts" {
+		switch path {
+		case "ReviewOrders.tsx":
+			body, kind = "function RunScreen() { return 0; }", "typescript"
+		case "constant.go":
+			body = "package fixture\nconst Signals = \"unowned crisp fragment\"\n"
+		case "method.go":
+			body = "package fixture\ntype Inspector struct{}\nfunc (Inspector) Inspect() string { return \"method anchor findings\" }\n"
+		case "routes.ts":
 			body, kind = "/orders OrderScreen", "typescript"
+		case "unique.go":
+			body = "package fixture\nfunc Probe() string {\n" + strings.Repeat("\t// padding\n", 60) +
+				"\treturn \"magic probe value deep anchor payload\"\n}\n"
 		}
 		file, err := snapshot.NewFile(path, []byte(body), maxBytes)
 		if err != nil {
@@ -205,16 +249,11 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 		files = append(files, file)
 		classes = append(classes, index.FileClassification{Path: path, Kind: kind})
 		manifest.Files = append(manifest.Files, model.ManifestFile{Path: path, Status: "captured", ContentHash: &hash, ByteLength: &length})
-		addSymbol := func(suffix string, end int64) {
-			packageKey := "fixture"
-			symbols = append(symbols, model.SymbolFact{SymbolID: path + suffix, Path: &path, PackageKey: &packageKey,
-				Kind: "function", Name: "Probe", QualifiedName: strings.TrimSuffix(path, ".go") + ".Probe", ScopeKey: packageKey,
-				Range: &model.ByteRange{StartByte: start, EndByte: end}})
-		}
 		switch path {
-		case "overlap.go":
-			addSymbol("-one", length-1)
-			addSymbol("-two", length)
+		case "ReviewOrders.tsx":
+			span := model.ByteRange{StartByte: 9, EndByte: 18}
+			symbols = append(symbols, model.SymbolFact{SymbolID: "review-orders-screen", Path: &path, Range: &span,
+				Kind: "function", Name: "RunScreen", QualifiedName: path + "#RunScreen", ScopeKey: "screen"})
 		case "routes.ts":
 			routeSpan := model.ByteRange{StartByte: 0, EndByte: 7}
 			componentSpan := model.ByteRange{StartByte: 8, EndByte: length}
@@ -225,12 +264,6 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 					Kind: "function", Name: "OrderScreen", QualifiedName: "routes.ts#OrderScreen", ScopeKey: "routes"})
 			relations = append(relations, model.RelationFact{RelationID: "route-component", SourceSymbolID: "orders-route", TargetSymbolID: &componentID,
 				Kind: "ROUTE_COMPONENT", EvidenceKind: "type_resolved", SitePath: path, Range: componentSpan})
-		case "short.go":
-			addSymbol("-short", start+int64(len("func Probe")))
-		case "unique.go":
-			addSymbol("-full", length-1)
-			addSymbol("-fragment", start+4)
-			symbols[len(symbols)-1].Name, symbols[len(symbols)-1].QualifiedName = "Fragment", "unique.Fragment"
 		}
 	}
 	captured, err := snapshot.Freeze(manifest, files, maxBytes, maxBytes)
@@ -240,6 +273,29 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	scanner, err := policy.NewScanner(maxBytes)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var packages []model.PackageFact
+	for _, fixture := range []struct{ path, variant string }{
+		{"constant.go", "production"}, {"method.go", "production"}, {"overlap.go", "production"},
+		{"overlap.go", "internal_test"}, {"short.go", "production"}, {"unique.go", "production"},
+	} {
+		pkg := strings.TrimSuffix(fixture.path, ".go")
+		analyzed, err := golanganalysis.AnalyzeSyntaxFile(ctx, golanganalysis.SyntaxInput{
+			Snapshot: captured, Profile: profile, Path: fixture.path, PackageKey: pkg + "-" + fixture.variant,
+			ImportPath: "example.invalid/fixture/" + pkg, ModuleKey: "fixture", PackageName: "fixture", Variant: fixture.variant,
+			Scanner: scanner, MaxManifestBytes: maxBytes, MaxFileBytes: maxBytes, MaxNodes: 1000, MaxDepth: 128, MaxFacts: 100, MaxOutputBytes: 1 << 20,
+		})
+		if err != nil {
+			t.Fatalf("analyze %s (%s): %v", fixture.path, fixture.variant, err)
+		}
+		packages = append(packages, analyzed.Package)
+		for _, symbol := range analyzed.Symbols {
+			if fixture.path == "short.go" && symbol.Kind == "function" {
+				// Keep a name and position match with insufficient identifier coverage.
+				symbol.Range.EndByte--
+			}
+			symbols = append(symbols, symbol)
+		}
 	}
 	authorize := func(ctx context.Context, _, _, _ string, _ int64) error { return ctx.Err() }
 	begin := index.BeginGenerationRequest{GenerationID: generation, JobID: job, PolicyEpoch: 1, Snapshot: captured,
@@ -258,7 +314,7 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	}
 	snapshotDigest := captured.Manifest().SnapshotDigest
 	batch := model.ProviderBatch{ProviderProtocol: 1, Type: "analyze_batch", JobID: job, Sequence: 1,
-		Packages: []model.PackageFact{{PackageKey: "fixture", ImportPath: "example.invalid/fixture", ModuleKey: "fixture", Variant: "production", InputDigest: snapshotDigest, SemanticStatus: "partial"}},
+		Packages: packages,
 		Symbols:  symbols, Relations: relations, Diagnostics: []model.DiagnosticFact{}}
 	stream, err = store.StageProviderBatch(ctx, index.StageProviderRequest{Capture: capture, Stream: stream, Batch: batch, MaxFrameBytes: 65536})
 	if err != nil {
@@ -278,12 +334,12 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	if err := store.ReleaseProviderStage(ctx, capture, stream, authorize); err != nil {
 		t.Fatal(err)
 	}
-	request := search.Request{ProfileID: profile, GenerationID: generation, Limit: 10, MaxOutputBytes: 65536,
+	request := search.Request{ProfileID: profileID, GenerationID: generation, Limit: 10, MaxOutputBytes: 65536,
 		MaxManifestBytes: maxBytes, MaxFileBytes: maxBytes, Scanner: scanner, AuthorizePath: authorize, AuthorizeGeneration: authorize}
-	member := model.ScopeMember{WorktreeID: worktree, ProfileID: profile, GenerationID: generation, IndexIncarnation: identity.Incarnation,
+	member := model.ScopeMember{WorktreeID: worktree, ProfileID: profileID, GenerationID: generation, IndexIncarnation: identity.Incarnation,
 		SnapshotDigest: snapshotDigest, PolicyDigest: digest, PolicyEpoch: 1}
 	scope := ScopeObservation{Vector: model.ScopeVector{Members: []model.ScopeMember{member}},
-		Binding: catalog.Binding{Policy: model.PolicyConfig{MaxSourceBytes: maxBytes}, Profile: &model.GoProfile{}}}
+		Binding: catalog.Binding{Policy: model.PolicyConfig{MaxSourceBytes: maxBytes}, Profile: profile}}
 	authority := &BoundCoreAuthority{AuthorizeBoundPath: func(ctx context.Context, _ app.CorePrincipal, _ model.PolicyConfig, _ string) error {
 		return ctx.Err()
 	}}

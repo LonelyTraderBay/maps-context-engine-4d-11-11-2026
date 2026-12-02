@@ -13,6 +13,11 @@ type QuestionTerm struct {
 	Weight int
 }
 
+// IsPathHint reports whether the term is long enough for path matching.
+func (term QuestionTerm) IsPathHint() bool {
+	return utf8.RuneCountInString(term.Text) >= 6
+}
+
 // QuestionRoute extracts a literal absolute application route, including
 // dynamic segments, without interpreting the rest of the question as SQL.
 func QuestionRoute(question string) string {

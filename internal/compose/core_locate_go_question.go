@@ -225,7 +225,7 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 	}
 	if relationFocus != "" {
 		if unproven {
-			appendGoLocateGap(&response, "LOCATE_RELATION_UNPROVEN", "At least one ranked section did not match a unique indexed symbol covering its full range.")
+			appendGoLocateGap(&response, "LOCATE_RELATION_UNPROVEN", "At least one ranked section could not be attributed to a unique indexed Go function or method.")
 		}
 		appendLocateRelationAmbiguity(&response, result)
 	}
@@ -237,14 +237,22 @@ func (b *CoreBackend) resolveGoQuestionSymbol(ctx context.Context, request searc
 		section.Path != file.Path || request.Path != "" && request.Path != file.Path {
 		return search.SymbolHit{}, false, ErrScopeChanged
 	}
-	span := section.Range
-	if span.StartByte < 0 || span.EndByte <= span.StartByte || span.EndByte > int64(len(file.Bytes)) {
+	span, owner := section.Range, section.Owner
+	if owner == nil || owner.Kind != "function" && owner.Kind != "method" ||
+		span.StartByte < owner.Declaration.StartByte || span.EndByte > owner.Declaration.EndByte ||
+		span.EndByte <= span.StartByte || owner.Declaration.StartByte < 0 || owner.Declaration.EndByte > int64(len(file.Bytes)) {
+		return search.SymbolHit{}, false, nil
+	}
+	ident := owner.Identifier
+	if ident.StartByte < owner.Declaration.StartByte || ident.EndByte > owner.Declaration.EndByte ||
+		ident.EndByte <= ident.StartByte || string(file.Bytes[ident.StartByte:ident.EndByte]) != owner.Name {
 		return search.SymbolHit{}, false, nil
 	}
 	request.Mode, request.Query, request.Path, request.Qualified = "position", "", "", false
 	request.Position = &model.PositionSelector{Kind: "source_position", Path: file.Path,
-		ContentHash: file.ContentHash, ByteOffset: span.StartByte}
-	// Other symbols at the start byte may end before the section. Examine
+		ContentHash: file.ContentHash, ByteOffset: ident.StartByte}
+	request.Kinds = []string{owner.Kind}
+	// A declaration can have several indexed package variants. Examine
 	// every match within the store limit before asserting a unique owner.
 	request.Limit = 100
 	result, err := b.Reader.Index.Search(ctx, request)
@@ -261,7 +269,7 @@ func (b *CoreBackend) resolveGoQuestionSymbol(ctx context.Context, request searc
 	var match search.SymbolHit
 	for _, hit := range result.Symbols {
 		if ref := hit.Source; ref != nil && ref.Path == file.Path && ref.ContentHash == file.ContentHash &&
-			ref.Range.StartByte <= span.StartByte && ref.Range.EndByte >= span.EndByte {
+			ref.Range == ident && hit.Symbol.Kind == owner.Kind && hit.Symbol.Name == owner.Name {
 			if match.Source != nil {
 				return search.SymbolHit{}, false, nil
 			}
