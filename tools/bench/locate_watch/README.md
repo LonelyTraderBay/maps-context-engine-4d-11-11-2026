@@ -36,9 +36,30 @@ Chuẩn bị sáu checkout độc lập từ `d08c83c`. Sao chép cùng một `A
 
 Trên Windows, dùng callback `testWindowsPackagedProfile` của fixture đóng gói với một bản sao nguồn cố định trong danh sách `copyTargets`. Đăng ký profile TypeScript `typed_when_available` với `web/explorer/tsconfig.json`, cấp quyền cho Node trong bundle đã xác minh rồi chạy `index --worktree-id … --profile-id …` để công bố generation. Giữ callback sống trong suốt phép đo. Truyền cùng binding cho hai binary qua `mce4d mcp --worktree-id … --profile-id …`. Trước khi chạy Codex, gọi B và C qua stdio, đối chiếu scope và kiểm byte, range và SHA-256 của excerpt cạnh TypeScript với nguồn cố định. Kiểm Go trên một profile Go riêng. Dừng fixture sau khi kết thúc các phiên.
 
+Dựng B từ checkout sạch `d08c83c`, C từ `554584d`. Với từng checkout đã cài đúng lockfile, chạy `npm run build -w @mce4d/explorer`, chép nội dung `web/explorer/dist` vào `cmd/mce4d/explorer_dist`, rồi chạy `go build -tags mce4d_ui_maps,mce4d_explorer_assets -o <fixture>/mce4d.exe ./cmd/mce4d`. Ghi SHA-256 và dùng `go version -m <fixture>/mce4d.exe` kiểm revision cùng `vcs.modified=false`.
+
+Ví dụ thiết lập MCP trong PowerShell. Truyền các đường dẫn tuyệt đối và hai ID của fixture đã mở. A chỉ dùng Graphify. B và C thêm binary tương ứng. Các placeholder còn lại là `$subject` (checkout), `$codexExe` (Codex CLI) và `$promptFile` (prompt cố định).
+
+```powershell
+$graphExe = (Get-Command graphify-mcp).Source
+$graph = 'mcp_servers.graphify={command=' + (ConvertTo-Json -Compress $graphExe) + ',required=true}'
+$maps = 'mcp_servers.maps={command=' + (ConvertTo-Json -Compress $binary) +
+    ',args=' + (ConvertTo-Json -Compress -InputObject @('mcp','--worktree-id',$worktreeId,'--profile-id',$profileId)) +
+    ',enabled_tools=["mce4d_locate"],required=true,env={MCE4D_HOME=' +
+    (ConvertTo-Json -Compress $installation) + ',MCE4D_WINDOWS_ROLE_IPC="1"}}'
+$cli = @('exec','--ignore-user-config','--ephemeral','--json','--sandbox','workspace-write',
+    '-C',$subject,'-m','gpt-6.2-sol','-c','model_reasoning_effort="medium"',
+    '-c','approval_policy="never"','-c','features.multi_agent=false','-c','web_search="disabled"',
+    '-c',$graph)
+if ($group -in 'B','C') { $cli += @('-c',$maps) }
+Get-Content -Raw -Encoding utf8 $promptFile | & $codexExe @cli -
+```
+
+Qua MCP stdio trên cùng binding, gọi `mce4d_locate` với `{"mode":"evidence","query":"retainGraphChoice","path":"web/explorer/src/shell/selection.ts"}` ở B và thêm `"relation_focus":"callers"` ở C. Đối chiếu `scope`, `data.relations[].site`, `excerpt_index` và byte trong `data.excerpts` với corpus cố định. Đọc trường `sandbox_mode` trong metadata của lời gọi Graphify và đối chiếu với quyền đọc, tìm, ghi trong bản sao.
+
 Chạy từng phiên bằng `codex exec --ignore-user-config --ephemeral --json --sandbox workspace-write` với cùng model và mức suy luận. Bước đầu chung là `query_graph` với seed `web/explorer/src/shell/App.tsx`, câu hỏi `Explorer Watch selection refresh`, depth 1 và budget 800 trên graph của bản sao. A dùng Graphify và tra cứu mã tại chỗ. B và C dùng thêm `mce4d_locate` từ binary tương ứng, trước khi tra cứu mã bổ sung. Ghi các lần shell bị từ chối, kết quả tool và mọi lần thử lại. Kiểm khả năng đọc, tìm, sửa trong bản sao bằng đúng cấu hình CLI trước khi diễn giải kết quả về hiệu năng.
 
-Với từng lượt, lưu JSONL sự kiện CLI, bản sửa gồm cả tệp mới, bản trả lời và log. Ghép từng request MCP với response có cùng ID để đếm lượt, byte và cạnh. Chỉ tính một lượt C dùng quan hệ khi **cùng lời gọi** có `relation_focus` và nhận ít nhất một cạnh có excerpt đã đối chiếu với bytes của snapshot. Chấm bản sửa bằng sáu ca native ở trên và kiểm thử hồi quy. Đối chiếu riêng ba mốc dẫn mã của câu trả lời với checkout sau khi sửa. Ghi rõ thiếu điều kiện môi trường hoặc số liệu.
+Với từng lượt, lưu JSONL sự kiện CLI, bản sửa gồm cả tệp mới, bản trả lời và log. Ghép từng request MCP với response có cùng ID để đếm lượt, byte và cạnh. Chỉ tính một lượt C dùng quan hệ khi **cùng lời gọi** có `relation_focus` và nhận ít nhất một cạnh có excerpt đã đối chiếu với bytes của snapshot. Chấm bản sửa bằng sáu ca native ở trên và kiểm thử hồi quy. Trước khi ghi `passed: true`, đọc toàn bộ patch kể cả tệp mới và xác nhận mỗi thay đổi phục vụ yêu cầu Watch. Đối chiếu riêng ba mốc dẫn mã của câu trả lời với checkout sau khi sửa. Ghi rõ thiếu điều kiện môi trường hoặc số liệu.
 
 Lưu một mảng JSON gồm sáu biên nhận theo thứ tự `A,B,C,C,B,A`. Mỗi phần tử chứa `group`, `passed` (đạt bài chấm và hồi quy), `relation_focus`, `has_edge` (có cạnh được xác minh ở chính lời gọi opt-in), `usage` (mảng từ **mọi** sự kiện `turn.completed.usage`), `elapsed_ms` và `tool_counts` (đối tượng chứa các bộ đếm). Đặt `usage_complete: false` nếu phiên mất log hoặc có lần thử thiếu usage. Chi phí nhóm gồm cả lượt trượt. Token cache đã nằm trong input và được báo riêng. Tỷ lệ thiếu mẫu hoặc nhóm không có lượt đạt trả về `null`. Mốc 85% tính theo C/A, cần cả hai lượt C đúng và có dùng bằng chứng cạnh. C/B là tỷ lệ bổ sung.
 
