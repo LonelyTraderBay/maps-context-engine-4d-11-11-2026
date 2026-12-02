@@ -318,7 +318,7 @@ func locateResponse(options app.CoreCallOptions, scope model.ScopeVector, page s
 		response.Coverage.Gaps = append(response.Coverage.Gaps, model.Gap{Code: "UNCAPTURED_FILE_MATCHES", Reason: "Some matching files lack captured source bytes.", SourceRefs: []model.SourceRef{}})
 	}
 	response.Pagination.ReturnedCount = int64(len(candidates))
-	if page.NextCursor != nil {
+	if page.Result.Truncated || page.NextCursor != nil {
 		reason := "limit"
 		response.Pagination.Truncated, response.Pagination.EnumerationComplete, response.Pagination.OptionalPending, response.Pagination.NextCursor, response.Pagination.LimitReason = true, false, nil, page.NextCursor, &reason
 		response.Status = "partial"

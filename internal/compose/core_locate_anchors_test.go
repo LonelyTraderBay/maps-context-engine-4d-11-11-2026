@@ -412,3 +412,105 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context, extra ...model
 	return &CoreBackend{Reader: &ScopeReader{Index: store}, Authority: authority,
 		limits: model.CoreRuntimeLimits{MaxSourceBytesPerSnapshot: maxBytes, MaxGraphDepth: 3, MaxGraphNodes: 48, MaxGraphEdges: 64}}, request, scope
 }
+
+func TestLocateEvidenceReportsCandidateTruncationWithoutCursor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	backend, searchRequest, scope := publishLocateRootsFixture(t, ctx)
+	query := "Probe"
+	searchRequest.Mode, searchRequest.Query = "exact", query
+	all, err := backend.Reader.Index.Search(ctx, searchRequest)
+	if err != nil || len(all.Symbols) <= 3 || all.Truncated {
+		t.Fatalf("independent count: candidates=%d truncated=%v err=%v", len(all.Symbols), all.Truncated, err)
+	}
+	bounded, err := backend.searchLocateEvidenceSymbols(ctx, searchRequest, true)
+	if err != nil || len(bounded.Symbols) != 3 || !bounded.Truncated {
+		t.Fatalf("bounded search: candidates=%d truncated=%v err=%v", len(bounded.Symbols), bounded.Truncated, err)
+	}
+	req := model.LocateRequest{Mode: "evidence", Query: &query, Limit: 10, RelationFocus: "dependencies"}
+	options := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 24576, DeliveryMode: "mcp_dual"}
+	blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, req, options, scope, searchRequest)
+	if err != nil || len(blocks) != 2 || string(blocks[0]) != string(blocks[1]) {
+		t.Fatalf("locate blocks=%d err=%v", len(blocks), err)
+	}
+	var wire struct {
+		Pagination json.RawMessage
+		Coverage   model.Coverage
+		Status     string
+	}
+	if err := json.Unmarshal(blocks[0], &wire); err != nil {
+		t.Fatal(err)
+	}
+	pagination, err := model.DecodePaginationJSON(wire.Pagination, 24576)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wire.Status != "partial" || !slices.ContainsFunc(wire.Coverage.Gaps, func(g model.Gap) bool { return g.Code == "CANDIDATES_LIMITED" }) ||
+		pagination.ReturnedCount != 3 || pagination.EnumerationComplete || !pagination.Truncated ||
+		pagination.NextCursor != nil || pagination.OptionalPending != nil || pagination.LimitReason == nil ||
+		*pagination.LimitReason != "limit" {
+		t.Fatalf("unexpected pagination for 3 of %d candidates: %s", len(all.Symbols), blocks[0])
+	}
+	if err := model.ValidateContinuationShape(pagination, true, false, nil, 24576); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocateEvidenceSourceBudgetRetainsFirstProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	callee := "review-orders-screen"
+	rootBody := "function RunScreen() { RunScreen(); }"
+	selfByte := int64(strings.LastIndex(rootBody, "RunScreen"))
+	first := model.RelationFact{
+		RelationID: "self-call", SourceSymbolID: callee, TargetSymbolID: &callee,
+		Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "ReviewOrders.tsx",
+		Range: model.ByteRange{StartByte: selfByte, EndByte: selfByte + int64(len("RunScreen"))},
+	}
+	externalByte := int64(len("/orders OrderScreen\n"))
+	later := model.RelationFact{
+		RelationID: "other-call", SourceSymbolID: "order-screen", TargetSymbolID: &callee,
+		Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts",
+		Range: model.ByteRange{StartByte: externalByte, EndByte: externalByte + int64(len("RunScreen"))},
+	}
+	query := "RunScreen"
+	req := model.LocateRequest{Mode: "evidence", Query: &query, Limit: 1, RelationFocus: "callers"}
+	options := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 24576, DeliveryMode: "mcp_dual"}
+	read := func(backend *CoreBackend, base search.Request, scope ScopeObservation) ([]model.LocateRelation, model.Coverage, error) {
+		blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, req, options, scope, base)
+		if err != nil {
+			return nil, model.Coverage{}, err
+		}
+		if len(blocks) != 2 || string(blocks[0]) != string(blocks[1]) {
+			t.Fatalf("expected two equivalent MCP blocks, got %d", len(blocks))
+		}
+		var wire struct {
+			Data     json.RawMessage
+			Coverage model.Coverage
+		}
+		if err := json.Unmarshal(blocks[0], &wire); err != nil {
+			return nil, model.Coverage{}, err
+		}
+		data, err := model.DecodeLocateDataJSON(wire.Data, 24576)
+		return data.Relations, wire.Coverage, err
+	}
+	const smallCap = 64
+	baseline, base, scope := publishLocateRootsFixture(t, ctx, first)
+	baseline.limits.MaxSourceBytesPerSnapshot = smallCap
+	one, _, err := read(baseline, base, scope)
+	if err != nil || len(one) != 1 || one[0].Site.Path != first.SitePath {
+		t.Fatalf("bounded one-edge control: relations=%d err=%v", len(one), err)
+	}
+	backend, base, scope := publishLocateRootsFixture(t, ctx, first, later)
+	both, _, err := read(backend, base, scope)
+	if err != nil || len(both) != 2 || both[0].Site.Path != first.SitePath || both[1].Site.Path != later.SitePath {
+		t.Fatalf("ample-cap control: relations=%+v err=%v", both, err)
+	}
+	backend.limits.MaxSourceBytesPerSnapshot = smallCap
+	got, coverage, err := read(backend, base, scope)
+	if err != nil || len(got) != 1 || got[0] != one[0] ||
+		!slices.ContainsFunc(coverage.Gaps, func(g model.Gap) bool { return g.Code == "LOCATE_RELATION_LIMITED" }) ||
+		slices.ContainsFunc(coverage.Gaps, func(g model.Gap) bool { return g.Code == "LOCATE_RELATION_UNPROVEN" }) {
+		t.Fatalf("bounded source lost the retained proof or limit gap: %+v, %+v, %v", got, coverage.Gaps, err)
+	}
+}

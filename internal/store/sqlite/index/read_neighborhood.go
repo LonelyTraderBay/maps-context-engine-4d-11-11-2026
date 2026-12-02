@@ -68,13 +68,20 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 			authorizePath := func(path string) error {
 				return r.File.AuthorizePath(ctx, generation.Identity.WorktreeID, path, generation.PolicyDigest, generation.PolicyEpoch)
 			}
+			capturedEntry := func(path string) (model.ManifestFile, error) {
+				entry, ok := entries[path]
+				if !ok || entry.Status != "captured" || entry.ContentHash == nil || entry.ByteLength == nil {
+					return model.ManifestFile{}, ErrCaptureMismatch
+				}
+				return entry, nil
+			}
 			var sourceBytes int64
 			checkRange := func(path string, span model.ByteRange) error {
 				file, ok := view.Files[path]
 				if !ok {
-					entry, captured := entries[path]
-					if !captured || entry.Status != "captured" || entry.ContentHash == nil || entry.ByteLength == nil {
-						return ErrCaptureMismatch
+					entry, err := capturedEntry(path)
+					if err != nil {
+						return err
 					}
 					if *entry.ByteLength > r.MaxSourceBytes-sourceBytes {
 						return ErrCaptureLimit
@@ -101,23 +108,6 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 			if err != nil {
 				return err
 			}
-			var allowRelation func(model.RelationFact) (bool, error)
-			if r.AuthorizedRelationsOnly {
-				if root.Path != nil {
-					if err := authorizePath(*root.Path); err != nil {
-						return err
-					}
-				}
-				allowRelation = func(relation model.RelationFact) (bool, error) {
-					return authorizeNeighborhoodRelation(ctx, tx, generation.GenerationID, root, relation, authorizePath)
-				}
-			}
-			ids, relations, limited, err := walkNeighborhoodMatching(ctx, tx, generation.GenerationID, r,
-				root.Kind == "route" && r.Direction == "outgoing", allowRelation)
-			if err != nil {
-				return err
-			}
-			view.Limited = limited
 			verifySymbol := func(symbol model.SymbolFact) error {
 				raw, err := json.Marshal(symbol)
 				if err != nil || r.File.Scanner.CheckContent(raw) != nil {
@@ -131,28 +121,103 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 				}
 				return nil
 			}
-			for _, id := range ids {
-				symbol := root
-				if id != r.Root {
-					symbol, err = neighborhoodSymbol(ctx, tx, generation.GenerationID, id)
-					if err != nil {
-						return err
-					}
-				}
-				if err := verifySymbol(symbol); err != nil {
-					return err
-				}
-				view.Symbols = append(view.Symbols, symbol)
-			}
-			for _, relation := range relations {
+			verifyRelation := func(relation model.RelationFact) error {
 				if err := validateNeighborhoodRelation(relation, r.File.Scanner); err != nil {
 					return err
 				}
-				if err := checkRange(relation.SitePath, relation.Range); err != nil {
+				return checkRange(relation.SitePath, relation.Range)
+			}
+			var allowRelation func(model.RelationFact) (bool, error)
+			var admitRelation func(model.RelationFact, string, bool) (bool, error)
+			if r.AuthorizedRelationsOnly {
+				if root.Path != nil {
+					if err := authorizePath(*root.Path); err != nil {
+						return err
+					}
+				}
+				if err := verifySymbol(root); err != nil {
 					return err
 				}
-				view.Relations = append(view.Relations, relation)
+				view.Symbols = append(view.Symbols, root)
+				allowRelation = func(relation model.RelationFact) (bool, error) {
+					return authorizeNeighborhoodRelation(ctx, tx, generation.GenerationID, root, relation, authorizePath)
+				}
+				admitRelation = func(relation model.RelationFact, otherID string, newNode bool) (bool, error) {
+					paths := []string{relation.SitePath}
+					var other model.SymbolFact
+					if newNode {
+						var err error
+						other, err = neighborhoodSymbol(ctx, tx, generation.GenerationID, otherID)
+						if err != nil {
+							return false, err
+						}
+						if *other.Path != relation.SitePath {
+							paths = append(paths, *other.Path)
+						}
+					}
+					// The walk has authorized every path. Reserve the endpoint and site
+					// together so a skipped edge uses none of the source budget.
+					remaining, fits := r.MaxSourceBytes-sourceBytes, true
+					for _, path := range paths {
+						if _, cached := view.Files[path]; cached {
+							continue
+						}
+						entry, err := capturedEntry(path)
+						if err != nil {
+							return false, err
+						}
+						if *entry.ByteLength > int64(r.File.MaxFileBytes) {
+							return false, ErrCaptureLimit
+						}
+						if *entry.ByteLength > remaining {
+							fits = false
+						} else {
+							remaining -= *entry.ByteLength
+						}
+					}
+					if !fits {
+						return false, nil
+					}
+					if newNode {
+						if err := verifySymbol(other); err != nil {
+							return false, err
+						}
+						view.Symbols = append(view.Symbols, other)
+					}
+					if err := verifyRelation(relation); err != nil {
+						return false, err
+					}
+					return true, nil
+				}
 			}
+			ids, relations, limited, err := walkNeighborhoodMatching(ctx, tx, generation.GenerationID, r,
+				root.Kind == "route" && r.Direction == "outgoing", allowRelation, admitRelation)
+			if err != nil {
+				return err
+			}
+			view.Limited = limited
+			if !r.AuthorizedRelationsOnly {
+				if err := verifySymbol(root); err != nil {
+					return err
+				}
+				view.Symbols = append(view.Symbols, root)
+				for _, id := range ids[1:] {
+					symbol, err := neighborhoodSymbol(ctx, tx, generation.GenerationID, id)
+					if err != nil {
+						return err
+					}
+					if err := verifySymbol(symbol); err != nil {
+						return err
+					}
+					view.Symbols = append(view.Symbols, symbol)
+				}
+				for _, relation := range relations {
+					if err := verifyRelation(relation); err != nil {
+						return err
+					}
+				}
+			}
+			view.Relations = relations
 			if r.FollowJSXReads {
 				view.JSXReads, err = readRouteJSXVariables(ctx, tx, generation.GenerationID, r.Root, view, checkRange, verifySymbol)
 				if err != nil {
@@ -259,11 +324,12 @@ func neighborhoodSymbol(ctx context.Context, tx *sql.Tx, generation, id string) 
 }
 
 func walkNeighborhood(ctx context.Context, tx *sql.Tx, generation string, r NeighborhoodRequest, followPaths bool) ([]string, []model.RelationFact, bool, error) {
-	return walkNeighborhoodMatching(ctx, tx, generation, r, followPaths, nil)
+	return walkNeighborhoodMatching(ctx, tx, generation, r, followPaths, nil, nil)
 }
 
 func walkNeighborhoodMatching(ctx context.Context, tx *sql.Tx, generation string, r NeighborhoodRequest, followPaths bool,
-	allowRelation func(model.RelationFact) (bool, error)) ([]string, []model.RelationFact, bool, error) {
+	allowRelation func(model.RelationFact) (bool, error),
+	admitRelation func(model.RelationFact, string, bool) (bool, error)) ([]string, []model.RelationFact, bool, error) {
 	ids := []string{r.Root}
 	known := map[string]bool{r.Root: true}
 	seen := make(map[string]bool)
@@ -312,6 +378,16 @@ func walkNeighborhoodMatching(ctx context.Context, tx *sql.Tx, generation string
 				if len(edges) == r.MaxEdges || newNode && nodeCount == r.MaxNodes {
 					limited = true
 					continue
+				}
+				if admitRelation != nil {
+					admitted, err := admitRelation(edge, other, newNode)
+					if err != nil {
+						return err
+					}
+					if !admitted {
+						limited = true
+						continue
+					}
 				}
 				edges = append(edges, edge)
 				seen[edge.RelationID] = true

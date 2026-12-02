@@ -240,6 +240,70 @@ func TestReadNeighborhoodAuthorizedRelationsOnlyDoesNotRevealDeniedEdges(t *test
 	}
 }
 
+func TestReadNeighborhoodAuthorizedRelationsOnlySkipsCombinedSourceCost(t *testing.T) {
+	const endpointPath, sitePath, cheapPath = "endpoint.go", "other-site-long.go", "z.go"
+	ctx, store, _, graph, _ := publishedGraphFixtureWithPaths(t, []string{endpointPath, sitePath, cheapPath}, func(batch *model.ProviderBatch) {
+		path := endpointPath
+		other := batch.Symbols[0]
+		other.SymbolID, other.Name, other.Path = "other", "Other", &path
+		near := batch.Symbols[0]
+		near.SymbolID, near.Name = "near", "Near"
+		batch.Symbols = append(batch.Symbols, other, near)
+		root, otherID, nearID := "symbol", "other", "near"
+		first := model.RelationFact{RelationID: "first", SourceSymbolID: root, TargetSymbolID: &root,
+			Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "main.go",
+			Range: model.ByteRange{StartByte: 0, EndByte: 7}, Reason: "fixture call"}
+		expensive, cheap := first, first
+		expensive.RelationID, expensive.SitePath, expensive.TargetSymbolID = "expensive", sitePath, &otherID
+		cheap.RelationID, cheap.SitePath, cheap.TargetSymbolID = "cheap", cheapPath, &nearID
+		expensive.Kind, cheap.Kind = "CALLS_INTERFACE", "CALLS_INTERFACE"
+		batch.Relations = append(batch.Relations, first, expensive, cheap)
+	})
+	const rootSize = int64(len("package main\n"))
+	const siteSize = len("// " + sitePath + "\n")
+	request := authorizedNeighborhoodFixtureRequest(graph, "outgoing")
+	request.MaxSourceBytes = rootSize + int64(siteSize)
+	result, err := store.ReadNeighborhood(ctx, request)
+	if err != nil || !result.Limited || len(result.Symbols) != 2 || result.Symbols[1].SymbolID != "near" || len(result.Files) != 2 ||
+		len(result.Files["main.go"].Bytes) == 0 || len(result.Files[cheapPath].Bytes) == 0 ||
+		len(result.Relations) != 2 || result.Relations[0].RelationID != "first" || result.Relations[1].RelationID != "cheap" {
+		t.Fatalf("over-budget edge consumed source budget or displaced proof: %+v, %v", result, err)
+	}
+
+	for _, tc := range []struct {
+		name               string
+		maxNodes, maxEdges int
+	}{
+		{"edges", 5, 1},
+		{"nodes", 2, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bounded := request
+			bounded.Kinds = []string{"CALLS_INTERFACE"}
+			bounded.MaxNodes, bounded.MaxEdges = tc.maxNodes, tc.maxEdges
+			got, err := store.ReadNeighborhood(ctx, bounded)
+			if err != nil || !got.Limited || len(got.Relations) != 1 || got.Relations[0].RelationID != "cheap" {
+				t.Fatalf("source overflow consumed a public graph slot: %+v, %v", got, err)
+			}
+		})
+	}
+
+	legacy := request
+	legacy.AuthorizedRelationsOnly = false
+	if _, err := store.ReadNeighborhood(ctx, legacy); !errors.Is(err, ErrCaptureLimit) {
+		t.Fatalf("legacy source overflow: %v", err)
+	}
+	fileLimited := request
+	fileLimited.File.MaxFileBytes = siteSize - 1
+	if _, err := store.ReadNeighborhood(ctx, fileLimited); !errors.Is(err, ErrCaptureLimit) {
+		t.Fatalf("per-file source overflow: %v", err)
+	}
+	request.MaxSourceBytes = rootSize - 1
+	if _, err := store.ReadNeighborhood(ctx, request); !errors.Is(err, ErrCaptureLimit) {
+		t.Fatalf("root source overflow: %v", err)
+	}
+}
+
 func TestReadNeighborhoodAuthorizedRelationsOnlyPreservesReadChecks(t *testing.T) {
 	ctx, store, db, graph, _ := publishedGraphFixture(t, 0, func(batch *model.ProviderBatch) {
 		root := "symbol"
