@@ -31,6 +31,18 @@ func CaptureFile(ctx context.Context, root *paths.Root, scanner *policy.Scanner,
 	return captureFile(ctx, root, scanner, path, maxBytes, authorize, readObservedCapture)
 }
 
+// CaptureCandidateFile preserves a confined missing-file error so callers can
+// restart their inventory observation when an already-observed file vanishes.
+func CaptureCandidateFile(ctx context.Context, root *paths.Root, scanner *policy.Scanner, path string, maxBytes int, authorize AuthorizeCapture) (snapshot.File, error) {
+	return captureFile(ctx, root, scanner, path, maxBytes, authorize, func(ctx context.Context, root *paths.Root, path string, limit int) ([]byte, error) {
+		return readObservedRegular(ctx, root, path, limit, true)
+	})
+}
+
+func readObservedCapture(ctx context.Context, root *paths.Root, path string, limit int) ([]byte, error) {
+	return readObservedRegular(ctx, root, path, limit, false)
+}
+
 func captureFile(ctx context.Context, root *paths.Root, scanner *policy.Scanner, path string, maxBytes int, authorize AuthorizeCapture, read captureReader) (snapshot.File, error) {
 	if ctx == nil || root == nil || scanner == nil || authorize == nil || read == nil || maxBytes <= 0 || int64(maxBytes) == int64(^uint64(0)>>1) {
 		return snapshot.File{}, ErrCaptureInput

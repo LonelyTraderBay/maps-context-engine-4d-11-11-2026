@@ -156,6 +156,38 @@ func TestRevalidateLocalRejectsNewUntrackedMember(t *testing.T) {
 	}
 }
 
+func TestRevalidateDetectsSourceRemovedAfterInventory(t *testing.T) {
+	request, path := revalidateFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := revalidate(ctx, request, func(ctx context.Context) (inventory.FileMap, error) {
+		files, err := inventory.InventoryLocal(ctx, request.Inventory)
+		if err != nil {
+			return inventory.FileMap{}, err
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return files, nil
+	})
+	if err != ErrSnapshotChanged {
+		t.Fatalf("source removed after observation: got %v, want %v", err, ErrSnapshotChanged)
+	}
+}
+
+func TestRevalidatePreservesNotExistFromAuthority(t *testing.T) {
+	request, _ := revalidateFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	closeErr := errors.New("source close failed")
+	for _, cause := range []error{os.ErrNotExist, paths.ErrRegularMissing, errors.Join(paths.ErrRegularMissing, closeErr)} {
+		request.AuthorizeSourceRoot = func(context.Context) error { return cause }
+		if err := ObserveCapturedLocal(ctx, request); err != cause {
+			t.Fatalf("non-deferrable capture error was reclassified: got %v, want %v", err, cause)
+		}
+	}
+}
+
 func TestRevalidateLocalRejectsRevokedAuthority(t *testing.T) {
 	request, _ := revalidateFixture(t)
 	calls := 0

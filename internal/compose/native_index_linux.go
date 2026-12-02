@@ -11,6 +11,7 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/indexer"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/inventory"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/paths"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/runtime"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/snapshot"
@@ -142,7 +143,14 @@ func (i *nativeInventory) capture(ctx context.Context) (nativeCapture, error) {
 		if entry.State != "candidate" || entry.Directory {
 			continue
 		}
-		file, err := inventory.CaptureFile(ctx, i.scope.target, i.request.Scanner, entry.Path, int(maximum), func(ctx context.Context, _ string) error { return i.scope.recheckBinding(ctx) })
+		var authorityErr error
+		file, err := inventory.CaptureCandidateFile(ctx, i.scope.target, i.request.Scanner, entry.Path, int(maximum), func(ctx context.Context, _ string) error {
+			authorityErr = i.scope.recheckBinding(ctx)
+			return authorityErr
+		})
+		if err == paths.ErrRegularMissing && authorityErr == nil {
+			return nativeCapture{}, inventory.ErrCaptureChanged
+		}
 		if err != nil {
 			reason := ""
 			switch {

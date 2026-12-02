@@ -176,7 +176,7 @@ func TestCaptureDetectsSameSizeAndMtimeChangeDuringRead(t *testing.T) {
 		}
 		return nil
 	}}
-	data, err := readOpenedCapture(context.Background(), root, "file.go", file, reader, 128)
+	data, err := readOpenedCapture(context.Background(), root, "file.go", file, reader, 128, false)
 	if !errors.Is(err, ErrCaptureChanged) || data != nil {
 		t.Fatalf("changed file was accepted: %q %v", data, err)
 	}
@@ -197,9 +197,39 @@ func TestCaptureRejectsPathReplacementDuringRead(t *testing.T) {
 	}
 	defer file.Close()
 	reader := &changingReader{file: file, change: func() error { return os.Rename(replacement, path) }}
-	data, err := readOpenedCapture(context.Background(), root, "file.go", file, reader, 128)
+	data, err := readOpenedCapture(context.Background(), root, "file.go", file, reader, 128, false)
 	if !errors.Is(err, ErrCaptureChanged) || data != nil {
 		t.Fatalf("replaced path returned data: %q %v", data, err)
+	}
+}
+
+func TestCapturePreservesConfinedMissingOnPathReopen(t *testing.T) {
+	dir, root, _ := captureFixture(t)
+	parent := filepath.Join(dir, "parent")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "file.go"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.OpenRegular("parent/file.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	reader := &changingReader{file: file, change: func() error {
+		return os.Rename(parent, filepath.Join(dir, "moved"))
+	}}
+	data, err := readOpenedCapture(context.Background(), root, "parent/file.go", file, reader, 128, true)
+	if data != nil || err != paths.ErrRegularMissing {
+		t.Fatalf("source parent moved before path reopen: got %q, %v", data, err)
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	data, err = readOpenedCapture(context.Background(), root, "parent/file.go", file, file, 128, false)
+	if data != nil || !errors.Is(err, ErrCaptureChanged) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("regular capture must retain the reopen retry: got %q, %v", data, err)
 	}
 }
 
@@ -220,7 +250,7 @@ func TestCaptureDetectsUnlinkedFileBeforeRead(t *testing.T) {
 	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
-	data, err := readOpenedCapture(context.Background(), root, "file.go", file, file, 128)
+	data, err := readOpenedCapture(context.Background(), root, "file.go", file, file, 128, false)
 	if !errors.Is(err, ErrCaptureChanged) || data != nil {
 		t.Fatalf("unlinked source did not trigger retry: %q %v", data, err)
 	}

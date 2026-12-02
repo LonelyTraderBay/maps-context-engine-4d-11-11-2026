@@ -127,6 +127,12 @@ func (r *Root) OpenRegular(path string) (*os.File, error) {
 		if errors.Is(openErr, unix.ENOSYS) || errors.Is(openErr, unix.EINVAL) {
 			return nil, ErrUnsupported
 		}
+		if openErr == unix.ENOENT {
+			if err := r.Verify(); err != nil {
+				return nil, err
+			}
+			return nil, ErrRegularMissing
+		}
 		return nil, openErr
 	}
 	defer unix.Close(fd)
