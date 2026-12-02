@@ -196,6 +196,80 @@ func TestTypedBindings(t *testing.T) {
 	}
 }
 
+func TestTypedOverloadCallTargets(t *testing.T) {
+	const source = "app/api.ts"
+	const entry = "app/main.ts"
+	const signatures = "export function api(value: string): string;\nexport function api(value: number): number;\n"
+	const body = "export function api(value: string | number) { return downstream(value); }\n"
+	const downstream = "function downstream(value: string | number) { return value; }\n"
+	for _, tc := range []struct {
+		name, apiSource string
+		direct          bool
+	}{
+		{"implementation", signatures + body + downstream, true},
+		{"ambient", strings.ReplaceAll(signatures, "export function", "export declare function"), false},
+		{"ambiguous", signatures + body + body + downstream, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				"app/tsconfig.json": `{"compilerOptions":{"strict":true,"target":"es2022","module":"esnext","moduleResolution":"bundler","types":[]},"files":["main.ts"]}`,
+				source:              tc.apiSource,
+				entry:               "import { api as alias } from './api';\nexport function entry() { return alias(1); }",
+			}
+			config, job, _ := fixture(t, "typed_when_available", files)
+			batches, done := analyze(t, config, job)
+			var entryID, implementationID, downstreamID string
+			var entryCalls, bodyCalls []model.RelationFact
+			for _, batch := range batches {
+				for _, symbol := range batch.Symbols {
+					switch {
+					case symbol.Name == "entry":
+						entryID = symbol.SymbolID
+					case symbol.Name == "downstream":
+						downstreamID = symbol.SymbolID
+					case symbol.Name == "api" && symbol.Range != nil && symbol.Range.StartByte == int64(len(signatures)):
+						implementationID = symbol.SymbolID
+					}
+				}
+				for _, call := range batch.Relations {
+					if call.Kind != "CALLS_DIRECT" && call.Kind != "UNRESOLVED_CALL" {
+						continue
+					}
+					if call.SitePath == entry {
+						entryCalls = append(entryCalls, call)
+					} else if call.SitePath == source {
+						bodyCalls = append(bodyCalls, call)
+					}
+				}
+			}
+			if entryID == "" || len(entryCalls) != 1 || entryCalls[0].SourceSymbolID != entryID {
+				t.Fatalf("entry call must originate at entry: %+v", entryCalls)
+			}
+			call := entryCalls[0]
+			if tc.direct {
+				if implementationID == "" || downstreamID == "" || call.Kind != "CALLS_DIRECT" ||
+					call.TargetSymbolID == nil || *call.TargetSymbolID != implementationID || call.EvidenceKind != "type_resolved" {
+					t.Fatalf("entry call must target implementation %q: %+v", implementationID, call)
+				}
+				if len(bodyCalls) != 1 || bodyCalls[0].Kind != "CALLS_DIRECT" || bodyCalls[0].SourceSymbolID != implementationID ||
+					bodyCalls[0].TargetSymbolID == nil || *bodyCalls[0].TargetSymbolID != downstreamID || len(done.Gaps) != 0 {
+					t.Fatalf("implementation must call downstream %q without a gap: %+v, %+v", downstreamID, bodyCalls, done.Gaps)
+				}
+			} else {
+				if call.Kind != "UNRESOLVED_CALL" || call.TargetSymbolID != nil {
+					t.Fatalf("entry call must remain unresolved: %+v", call)
+				}
+				for _, gap := range done.Gaps {
+					if gap.Code == "TS_UNRESOLVED_CALL" {
+						return
+					}
+				}
+				t.Fatalf("missing unresolved call gap: %+v", done.Gaps)
+			}
+		})
+	}
+}
+
 func TestTypedCoverageAndAdmission(t *testing.T) {
 	for _, mode := range []string{"typed_when_available", "syntax", "plugin", "wrong-compiler"} {
 		t.Run(mode, func(t *testing.T) {

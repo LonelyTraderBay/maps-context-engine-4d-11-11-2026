@@ -293,6 +293,16 @@ function analyzeProject(ts, projectPath, program, capture, request, facts, allGa
     return targets.length === 1 ? targets[0] : null;
   }
   function targetOf(symbol) { return declarations.get(capturedDeclaration(symbol)) ?? null; }
+  function functionCallTarget(declaration) {
+    const captured = declarations.get(declaration);
+    if (!captured || declaration.body) return captured;
+    const members = checker.getSymbolAtLocation(declaration.name)?.declarations;
+    if (!members?.includes(declaration)) return null;
+    // Preserve exact declaration-file bindings used by captured project references.
+    if (members.length === 1 && declaration.getSourceFile().isDeclarationFile) return captured;
+    const implementations = members.filter(node => ts.isFunctionDeclaration(node) && node.body);
+    return implementations.length === 1 ? declarations.get(implementations[0]) : null;
+  }
   function edge(source, site, owner, target, kind, evidence, label = null) {
     const range = checks.get(source)(site);
     const relation = { relation_id: identity('tsrel', packageKey, owner.symbol_id, target?.symbol_id ?? '',
@@ -474,7 +484,7 @@ function analyzeProject(ts, projectPath, program, capture, request, facts, allGa
         ts.isVariableDeclaration(declaration.parent) && declaration.parent.initializer === declaration &&
         (declaration.parent.parent.flags & ts.NodeFlags.Const) !== 0 &&
         targetOf(checker.getSymbolAtLocation(site)) === declarations.get(declaration.parent);
-      const target = directFunction ? declarations.get(declaration) : directVariable ? declarations.get(declaration.parent) : null;
+      const target = directFunction ? functionCallTarget(declaration) : directVariable ? declarations.get(declaration.parent) : null;
       if (!(type.flags & ts.TypeFlags.Any) && target) {
         edge(source, site, enclosing(node), target, 'CALLS_DIRECT', 'type_resolved');
       } else {
