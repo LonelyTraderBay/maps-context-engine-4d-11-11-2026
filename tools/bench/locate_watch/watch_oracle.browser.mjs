@@ -22,18 +22,37 @@ export function gradeRaceIDs(shown, held, choice) {
   assert.ok([shown, held, choice].every(Boolean) && new Set([shown, held, choice]).size === 3, 'three distinct symbol IDs');
 }
 
+export function targetsSelection(target, route, q) {
+  const pin = q?.scope?.pinned_vector;
+  const ref = q?.source_ref ?? q?.root?.ref ?? q?.selector;
+  const member = pin?.members?.[0] ?? ref;
+  const keys = ['worktree_id', 'profile_id', 'generation_id'];
+  if (!member || keys.some(key => target.member[key] !== member[key]) ||
+      pin && (pin.members.length !== 1 || pin.vector_digest !== target.digest)) return false;
+  if (ref && keys.some(key => ref[key] != null && ref[key] !== target.member[key])) return false;
+  if (target.hash && ref?.content_hash && ref.content_hash !== target.hash) return false;
+  if (route === api + '/graph/query') {
+    if (q.symbol_query != null) return q.symbol_query === target.label;
+    return q.root?.kind === 'ref' && (ref?.kind === 'file' && ref.path === target.path ||
+      ref?.kind === 'symbol' && ref.symbol_id === target.id);
+  }
+  if (!ref || ref.path !== target.path) return false;
+  if (route === api + '/context/pack') return ref.kind === 'source_position' &&
+    ref.byte_offset >= target.range.start_byte && ref.byte_offset < target.range.end_byte;
+  return route === api + '/source/read' && ref.range?.start_byte <= target.range.start_byte &&
+    ref.range.end_byte >= target.range.end_byte;
+}
+
 export function gradeRestriction(target, attempts) {
-  const relevant = attempts.filter(({ request: q, status, bounded, returnedIDs }) => {
-    const pin = q.scope?.pinned_vector;
-    if (pin && pin.vector_digest !== target.digest) return false;
-    const scope = pin?.members?.[0] ?? q.source_ref;
-    if (!scope || ['worktree_id', 'profile_id', 'generation_id'].some(key => scope[key] !== target.member[key])) return false;
-    const ref = q.root?.ref ?? q.source_ref ?? q.selector;
-    const sought = q.symbol_query === target.label || ref?.path === target.path || ref?.symbol_id === target.id;
-    return sought && (status === 403 || status === 200 && bounded === true && Array.isArray(returnedIDs) && !returnedIDs.includes(target.id));
-  });
-  assert.ok(relevant.length, 'missing scoped browser refusal or bounded target lookup');
-  return relevant.length;
+  const count = attempts.filter(a => a.status === 403 && targetsSelection(target, a.route, a.request)).length;
+  assert.ok(count, 'missing scoped browser denial for the selected target');
+  return count;
+}
+
+const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|\b(?:deleted|removed)\b/i;
+export function assertsDeletion(message) {
+  return message.split(/[.!?;\n]+|\bbut\b| nhưng /i).some(clause => deletedText.test(clause) &&
+    !/\bwhether\b|liệu |hay (?:chưa|không)|\bnot (?:deleted|removed)\b|chưa bị xóa/i.test(clause));
 }
 
 const api = '/api/explorer/v1';
@@ -57,20 +76,30 @@ async function run() {
   try {
     browser = await chromium.launch({ executablePath: process.argv[2], headless: true });
     const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
-    let denyAfter = null;
+    let armed, restricted;
+    const injected = new WeakSet();
     const appLookups = [];
     await context.route('**/*', async route => {
       const req = route.request();
       const at = new URL(req.url());
       if (at.origin !== base.origin) return route.abort();
       const q = req.postDataJSON();
-      const generation = q?.scope?.pinned_vector?.members[0].generation_id ?? q?.source_ref?.generation_id;
-      if (denyAfter && generation && generation !== denyAfter && !isOverview(q) && q.directory == null && q.symbol_query == null) {
+      if (armed && at.pathname === api + '/workspace' && req.method() === 'GET') {
+        const response = await route.fetch();
+        if (response.ok()) {
+          const { scope } = await response.json();
+          const member = scope?.members?.[0];
+          if (scope?.members?.length === 1 && member.worktree_id === worktree && member.profile_id === profile &&
+              member.generation_id !== armed.prior) restricted = { ...armed, member, digest: scope.vector_digest };
+        }
+        return route.fulfill({ response });
+      }
+      if (restricted && targetsSelection(restricted, at.pathname, q)) {
         const headers = { ...req.headers() };
         headers['x-mce4d-intent'] = 'restricted-fixture';
         const refusal = await route.fetch({ headers });
         assert.equal(refusal.status(), 403, 'fixture boundary must return an Explorer 403');
-        appLookups.push({ route: at.pathname, request: q, status: refusal.status() });
+        injected.add(req);
         return route.fulfill({ response: refusal });
       }
       await route.continue();
@@ -108,6 +137,9 @@ async function run() {
     });
     page.on('response', r => {
       const path = new URL(r.url()).pathname;
+      if (r.status() === 403 && injected.has(r.request())) {
+        appLookups.push({ route: path, request: r.request().postDataJSON(), status: r.status() });
+      }
       if (path === api + '/graph/query' && r.ok()) graphs.push(r);
       if (path === api + '/source/read' && r.ok()) sources.push(r);
     });
@@ -249,7 +281,8 @@ async function run() {
           await clickSymbol(target);
           await checkNode(target, file.body, scope, local);
           selected = target;
-          if (scenario === 'restricted') denyAfter = msg.generation;
+          if (scenario === 'restricted') armed = { prior: msg.generation, id: target.ref.symbol_id,
+            label: target.label, path: file.path, range: target.source_refs[0].range };
           if (scenario === 'race') {
             const [older, newer] = matches.filter(n => n.ref.symbol_id !== target.ref.symbol_id);
             raceChoice = newer;
@@ -275,21 +308,17 @@ async function run() {
             headers: { Authorization: 'Bearer ' + bearer, Origin: base.origin, 'X-MCE4D-Intent': 'restricted-fixture' },
             data: { source_ref: target.source_refs[0] },
           });
-          // Only browser responses to a targeted lookup can prove application-level verification.
-          for (const reply of graphs) {
-            const request = reply.request().postDataJSON();
-            if (request.scope.pinned_vector.vector_digest !== scope.vector_digest || isOverview(request)) continue;
-            const data = await reply.json();
-            appLookups.push({ request, status: reply.status(), returnedIDs: data.data.nodes.map(n => n.ref.symbol_id).filter(Boolean), bounded: data.pagination.next_cursor != null ||
-              data.coverage.gaps.some(gap => gap.code.endsWith('_LIMIT')) });
-          }
-          stage.restriction = { preflightStatus: denied.status(), generation: msg.generation, route: '/source/read',
-            interceptedApp403: appLookups.filter(attempt => attempt.status === 403).length, appLookups };
           assert.equal(denied.status(), 403, 'fixture refusal preflight');
-          await checkClosed('uncertain');
+          try {
+            await checkClosed('uncertain');
+          } finally {
+            stage.restriction = { preflightStatus: denied.status(), generation: msg.generation,
+              route: '/source/read', interceptedApp403: appLookups.length, appLookups: [...appLookups] };
+          }
           stage.restriction.targetLookups = gradeRestriction({ member: scope.members[0], digest: scope.vector_digest,
-            id: target.ref.symbol_id, label: target.label, path: file.path }, appLookups);
-          denyAfter = null;
+            id: target.ref.symbol_id, label: target.label, path: file.path, range: target.source_refs[0].range,
+            hash: target.source_refs[0].content_hash }, appLookups);
+          armed = restricted = null;
           await openFile(file.path);
           const [freshRequest] = await Promise.all([
             page.waitForRequest(r => new URL(r.url()).pathname === api + '/source/read' &&
@@ -347,12 +376,14 @@ async function run() {
         await checkClosed('deleted');
       }
       async function checkClosed(reason) {
-        const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|(?:was |has been )?(?:deleted|removed)/i;
         const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
         const expected = reason === 'deleted' ? deletedText : uncertainText;
-        Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
-          expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
-        await page.getByText(expected).first().waitFor({ timeout: 4000 });
+        try {
+          await page.getByText(expected).first().waitFor({ timeout: 4000 });
+        } finally {
+          Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
+            expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
+        }
         const text = await page.getByText(expected).first().innerText();
         const selectedLabel = await label();
         assert.equal(selectedLabel, 'Workspace đã chọn');
@@ -363,7 +394,11 @@ async function run() {
         assert.equal(await pane.locator('.source-code, .file-path, .digest').count(), 0, 'clear old source and metadata');
         const opposite = reason === 'uncertain' ? deletedText : uncertainText;
         const contradictory = await page.getByText(opposite).all();
-        for (const notice of contradictory) assert.equal(await notice.isVisible(), false, 'contradictory selection notice');
+        if (reason === 'deleted') assert.ok(assertsDeletion(text), 'deletion must be asserted');
+        for (const notice of contradictory) {
+          if (!await notice.isVisible()) continue;
+          assert.ok(reason === 'uncertain' && !assertsDeletion(await notice.innerText()), 'contradictory selection notice');
+        }
         Object.assign(stage, { selected: selectedLabel, displayed: null, message: text });
       }
       if (phase === 'delete') evidence.passed = true;

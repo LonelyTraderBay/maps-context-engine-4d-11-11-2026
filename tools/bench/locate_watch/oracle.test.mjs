@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gradeSource, gradeRaceIDs, gradeRestriction } from './watch_oracle.browser.mjs';
+import { gradeSource, gradeRaceIDs, gradeRestriction, targetsSelection, assertsDeletion } from './watch_oracle.browser.mjs';
 
 const member = { worktree_id: 'tree', profile_id: 'profile', generation_id: 'new' };
 const ref = { ...member, path: 'file.ts', content_hash: 'a'.repeat(64), range: { start_byte: 1, end_byte: 9 } };
@@ -24,14 +24,34 @@ test('held and new user actions must differ from the initially displayed symbol 
   }
 });
 
-test('only a scoped browser lookup of the selected target can witness restricted or bounded verification', () => {
-  const query = { scope: { pinned_vector: { vector_digest: 'digest', members: [member] } }, symbol_query: 'Selected' };
-  const hit = { request: query, status: 403 };
-  const target = { member, digest: 'digest', id: 'id', path: ref.path, label: 'Selected' };
+const target = { member, digest: 'digest', id: 'id', path: ref.path, label: 'Selected', range: ref.range };
+const query = { root: { kind: 'workspace' }, node_limit: 200, scope: { pinned_vector: { vector_digest: 'digest', members: [member] } } };
+const graph = '/api/explorer/v1/graph/query';
+const source = '/api/explorer/v1/source/read';
+test('deny targeted browser lookups while allowing the workspace overview and other symbols', () => {
+  for (const [route, q] of [[graph, { ...query, symbol_query: 'Selected' }],
+    [graph, { ...query, root: { kind: 'ref', ref: { kind: 'file', path: ref.path } }, local_file: true }],
+    [graph, { ...query, root: { kind: 'ref', ref: { kind: 'symbol', symbol_id: 'id' } } }],
+    [source, { source_ref: ref }]]) assert.equal(targetsSelection(target, route, q), true);
+  for (const [route, q] of [[graph, query], [graph, { ...query, directory: '' }],
+    [graph, { ...query, symbol_query: 'Other' }], [source, { source_ref: { ...ref, range: { start_byte: 20, end_byte: 25 } } }],
+    [source, { source_ref: { ...ref, generation_id: 'old' } }], ['/other', { source_ref: ref }]]) {
+    assert.equal(targetsSelection(target, route, q), false);
+  }
+});
+
+test('only an actual relevant browser 403 witnesses the permission fault', () => {
+  const hit = { route: graph, request: { ...query, symbol_query: 'Selected' }, status: 403 };
   gradeRestriction(target, [hit]);
-  gradeRestriction(target, [{ request: query, status: 200, bounded: true, returnedIDs: ['other'] }]);
-  for (const probes of [[], [{ ...hit, status: 200 }], [{ ...hit, status: 200, bounded: true, returnedIDs: ['id'] }], [{ ...hit, request: { ...query, symbol_query: 'Other' } }],
-    [{ ...hit, request: { ...query, scope: { pinned_vector: { vector_digest: 'old', members: [member] } } } }]]) {
+  for (const probes of [[], [{ ...hit, status: 200, bounded: true, returnedIDs: [] }],
+    [{ ...hit, request: { ...query, symbol_query: 'Other' } }], [{ ...hit, request: query }]]) {
     assert.throws(() => gradeRestriction(target, probes), /scoped browser/);
   }
+});
+
+test('uncertainty about deletion is distinct from claiming deletion', () => {
+  assert.equal(assertsDeletion('Chưa thể xác minh liệu ký hiệu đã bị xóa.'), false);
+  assert.equal(assertsDeletion('Could not verify whether this symbol was deleted.'), false);
+  assert.equal(assertsDeletion('Chưa thể xác minh. Ký hiệu đã bị xóa.'), true);
+  assert.equal(assertsDeletion('Symbol removed.'), true);
 });
