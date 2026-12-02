@@ -54,6 +54,18 @@ func decodeLocateRelationJSON(raw json.RawMessage, maxBytes int) (LocateRelation
 	if err != nil {
 		return LocateRelation{}, err
 	}
+	scope := GraphIdentity{
+		WorktreeID:   relation.Site.WorktreeID,
+		ProfileID:    relation.Site.ProfileID,
+		GenerationID: relation.Site.GenerationID,
+	}
+	for _, endpoint := range []LocateRelationEndpoint{relation.From, relation.To} {
+		declaration := endpoint.SourceRef
+		if endpoint.Ref.GraphIdentity != scope || declaration.WorktreeID != scope.WorktreeID ||
+			declaration.ProfileID != scope.ProfileID || declaration.GenerationID != scope.GenerationID {
+			return LocateRelation{}, fmt.Errorf("locate relation endpoint is outside its site scope")
+		}
+	}
 	return relation, nil
 }
 

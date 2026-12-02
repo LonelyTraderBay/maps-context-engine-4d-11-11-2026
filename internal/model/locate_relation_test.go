@@ -101,13 +101,46 @@ func TestLocateRelationContract(t *testing.T) {
 		changeSite := func(old, new string) string {
 			return withRelation(strings.Replace(relation, site, strings.Replace(site, old, new, 1), 1))
 		}
+		withoutExcerpts := func(relations string) string {
+			return strings.TrimSuffix(legacy, "}") + `,"relations":` + relations + "}"
+		}
 		schema := resolve("LocateData")
+		for _, tc := range []struct {
+			name, endpoint, ref string
+		}{
+			{"from symbol", from, ref},
+			{"from declaration", from, source},
+			{"to symbol", to, strings.Replace(ref, `"s"`, `"t"`, 1)},
+			{"to declaration", to, source},
+		} {
+			for _, mismatch := range []struct {
+				field, value, other string
+			}{
+				{"worktree_id", id, otherID},
+				{"profile_id", hash, otherHash},
+				{"generation_id", id, otherID},
+			} {
+				t.Run(tc.name+" mismatched "+mismatch.field, func(t *testing.T) {
+					old := fmt.Sprintf(`"%s":"%s"`, mismatch.field, mismatch.value)
+					new := fmt.Sprintf(`"%s":"%s"`, mismatch.field, mismatch.other)
+					changed := strings.Replace(tc.ref, old, new, 1)
+					endpoint := strings.Replace(tc.endpoint, tc.ref, changed, 1)
+					input := withRelation(strings.Replace(relation, tc.endpoint, endpoint, 1))
+					checkSchema(t, schema, input, true)
+					if _, err := DecodeLocateDataJSON([]byte(input), 16384); err == nil {
+						t.Fatal("decoder accepted a relation endpoint outside the site scope")
+					}
+				})
+			}
+		}
 		for _, tc := range []struct {
 			name, input                string
 			schemaValid, semanticValid bool
 			wantCount                  int
 		}{
 			{"legacy", legacy, true, true, 0},
+			{"empty relations without excerpts", withoutExcerpts("[]"), true, true, 0},
+			{"nonempty relations without excerpts", withoutExcerpts("[" + relation + "]"), false, false, 0},
 			{"direct", withRelation(relation), true, true, 1},
 			{"interface", withRelation(strings.NewReplacer("CALLS_DIRECT", "CALLS_INTERFACE", "syntax_exact", "type_resolved").Replace(relation)), true, true, 1},
 			{"reference", withRelation(strings.NewReplacer("CALLS_DIRECT", "REFERS_TO", "syntax_exact", "type_possible").Replace(relation)), true, true, 1},
