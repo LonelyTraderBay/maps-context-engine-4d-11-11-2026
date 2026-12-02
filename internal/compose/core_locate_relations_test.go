@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/contracts"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
@@ -147,8 +148,8 @@ func TestLocateRelationResponseRechecksEndpointPolicy(t *testing.T) {
 	}
 	r := data.Relations[0]
 	for _, deniedRef := range []model.SourceRef{r.From.SourceRef, r.To.SourceRef, r.Site} {
-		err := authorizeLocateRelations(data, func(ref model.GraphRef) error { _, err := model.MatchPinnedMember(scope.Vector, ref, nil); return err }, func(ref model.SourceRef) error {
-			if ref == deniedRef {
+		err := authorizeLocateDataRefs(data, func(ref model.GraphRef) error { _, err := model.MatchPinnedMember(scope.Vector, ref, nil); return err }, func(refs []model.SourceRef) error {
+			if slices.Contains(refs, deniedRef) {
 				return policy.ErrDeniedPath
 			}
 			return nil
@@ -166,5 +167,122 @@ func TestLocateRelationResponseRechecksEndpointPolicy(t *testing.T) {
 	blocks, err = backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, base)
 	if len(blocks) != 0 || !errors.Is(err, app.ErrValidationAuthority) {
 		t.Fatalf("lost generic authority failure: %d blocks, %v", len(blocks), err)
+	}
+}
+
+func TestLocateRelationCompactProofAndCandidateAuthorization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	callee := "review-orders-screen"
+	edge := model.RelationFact{RelationID: "call", SourceSymbolID: "order-screen", TargetSymbolID: &callee, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts", Range: model.ByteRange{StartByte: 20, EndByte: 29}}
+	backend, base, scope := publishLocateRootsFixture(t, ctx, edge)
+	query := "RunScreen"
+	lookup := model.LocateRequest{Mode: "evidence", Query: &query, Limit: 1, RelationFocus: "callers"}
+	opts := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 20480, DeliveryMode: "mcp_dual"}
+	blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, opts, scope, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := contracts.LoadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := registry.DecodeResponse(contracts.MCP, "mce4d_locate", blocks[0], 20480, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := response.Data.(model.LocateData)
+	if len(full.Candidates) != 1 || len(full.Candidates[0].SourceRefs) != 1 || len(full.Relations) != 1 || len(full.Excerpts) != 1 {
+		t.Fatal("fixture needs one complete proof")
+	}
+	proof := locateRelationProof{relation: full.Relations[0], excerpt: full.Excerpts[0]}
+	candidates := model.LocateData{Operation: "locate", Candidates: full.Candidates}
+	response.Data = candidates
+	// Measure the fully compact wire with all mandatory gaps, the candidate's
+	// original declaration, and optionally its first relation and excerpt.
+	compact := response
+	compact.Coverage.Capabilities = []model.Capability{}
+	compact.Coverage.Gaps = slices.Clone(compact.Coverage.Gaps)
+	appendGraphGap(&compact, "LOCATE_RELATION_LIMITED", "Evidence limited.")
+	capFor := func(data model.LocateData) int64 {
+		t.Helper()
+		expected := compact
+		expected.Data = data
+		for {
+			blocks, err := encodeResponse(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size := int64(len(blocks[0]) + len(blocks[1]))
+			if size == expected.Budget.MaxOutputBytes {
+				return size
+			}
+			expected.Budget.MaxOutputBytes = size
+		}
+	}
+	candidateCap, pairCap := capFor(candidates), capFor(full)
+	appendGraphGap(&response, "LEXICAL_CANDIDATES", "A question returns ranked symbol candidates.")
+	for _, name := range []string{"scopes", "syntax", "calls", "references", "types"} {
+		response.Coverage.Capabilities = append(response.Coverage.Capabilities, model.Capability{Name: name, ProviderID: "fixture", ProviderVersion: "1", Status: "partial"})
+	}
+	for _, tc := range []struct {
+		name                  string
+		cap                   int64
+		candidates, relations int
+	}{
+		{"candidate below minimum", candidateCap - 1, 0, 0}, {"candidate only", candidateCap, 1, 0},
+		{"pair below minimum", pairCap - 1, 1, 0}, {"pair fits exactly", pairCap, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := response
+			r.Budget.MaxOutputBytes = tc.cap
+			blocks, err := fitLocateRelations(r, []locateRelationProof{proof}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := registry.DecodeResponse(contracts.MCP, "mce4d_locate", blocks[0], int(tc.cap), 4)
+			if err != nil || model.ValidateDeliveredBytes(wire.Budget, blocks) != nil {
+				t.Fatalf("invalid delivered wire: %v", err)
+			}
+			data := wire.Data.(model.LocateData)
+			if len(data.Candidates) != tc.candidates || len(data.Relations) != tc.relations || len(data.Excerpts) != tc.relations {
+				t.Errorf("cap %d: candidates=%d relations=%d excerpts=%d", tc.cap, len(data.Candidates), len(data.Relations), len(data.Excerpts))
+			}
+			if len(data.Candidates) == 0 {
+				return
+			}
+			if !slices.Equal(data.Candidates[0].SourceRefs, candidates.Candidates[0].SourceRefs) {
+				t.Error("compact candidate lost its declaration")
+			}
+			if tc.name == "pair fits exactly" && wire.Budget.SerializedBytes != pairCap {
+				t.Errorf("did not use exact compact proof boundary: got %d want %d", wire.Budget.SerializedBytes, pairCap)
+			}
+			if tc.name != "candidate only" {
+				return
+			}
+			revoked := candidates.Candidates[0].SourceRefs[0]
+			denied := false
+			backend.Authority.AuthorizeBoundPath = func(ctx context.Context, _ app.CorePrincipal, _ model.PolicyConfig, name string) error {
+				if name == revoked.Path {
+					denied = true
+					return policy.ErrDeniedPath
+				}
+				return ctx.Err()
+			}
+			err = authorizeLocateDataRefs(data, func(ref model.GraphRef) error { _, err := model.MatchPinnedMember(scope.Vector, ref, nil); return err }, func(refs []model.SourceRef) error {
+				for _, ref := range refs {
+					if _, err := model.MatchPinnedSource(scope.Vector, ref, nil, 32768); err != nil {
+						return err
+					}
+					if err := backend.Authority.boundPath(ctx, app.CorePrincipal{}, scope.Binding.Policy, ref.Path); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if !denied || !errors.Is(err, ErrAuthority) {
+				t.Errorf("revoked declaration was deliverable: checked=%v error=%v", denied, err)
+			}
+		})
 	}
 }

@@ -197,17 +197,6 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 		switch {
 		case len(snippets) > 0:
 			snippets = snippets[:len(snippets)-1]
-		case len(candidates) > 1:
-			candidates = candidates[:len(candidates)-1]
-		case len(proofs) > 1:
-			proofs = proofs[:len(proofs)-1]
-		case len(candidates) == 1 && len(candidates[0].SourceRefs) > 0:
-			// The symbol ref remains expandable when a second copy of its declaration cannot fit.
-			candidate := candidates[0]
-			candidate.SourceRefs = []model.SourceRef{}
-			candidates = []model.Candidate{candidate}
-		case len(proofs) > 0:
-			proofs = proofs[:len(proofs)-1]
 		case len(response.Coverage.Capabilities) > 0:
 			response.Coverage.Capabilities = []model.Capability{}
 		case !compact:
@@ -231,7 +220,12 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 				}
 			}
 			compact = true
+		case len(candidates) > 1:
+			candidates = candidates[:len(candidates)-1]
+		case len(proofs) > 0:
+			proofs = proofs[:len(proofs)-1]
 		case len(candidates) > 0:
+			// Candidate declarations are needed for the final path authorization.
 			candidates = candidates[:0]
 		default:
 			return nil, err
