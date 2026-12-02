@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { selectionLocator } from '../../../web/explorer/src/shell/context_locator.ts';
 import { gradeSource, gradeRaceIDs, gradeRestriction, targetsSelection, assertsDeletion } from './watch_oracle.browser.mjs';
 
 const member = { worktree_id: 'tree', profile_id: 'profile', generation_id: 'new' };
@@ -54,4 +55,18 @@ test('uncertainty about deletion is distinct from claiming deletion', () => {
   assert.equal(assertsDeletion('Could not verify whether this symbol was deleted.'), false);
   assert.equal(assertsDeletion('Chưa thể xác minh. Ký hiệu đã bị xóa.'), true);
   assert.equal(assertsDeletion('Symbol removed.'), true);
+});
+
+test('context packs restrict the selected symbol ref in its pinned member or the matching source position', () => {
+  const scope = { kind: 'single', vector_digest: target.digest, members: [{ ...member, service_id: null }], unavailable_members: [] };
+  const symbol = { ...member, kind: 'symbol', symbol_id: target.id };
+  const pack = selectionLocator(symbol, scope);
+  const route = '/api/explorer/v1/context/pack';
+  assert.ok(pack);
+  assert.equal(targetsSelection(target, route, pack), true);
+  for (const other of [{ ...symbol, symbol_id: 'sibling' }, { ...symbol, generation_id: 'old' }]) {
+    assert.equal(targetsSelection(target, route, { ...pack, selector: { ...pack.selector, ref: other } }), false);
+  }
+  const file = { ...member, kind: 'file', path: ref.path, content_hash: ref.content_hash };
+  assert.equal(targetsSelection(target, route, selectionLocator(file, scope, ref)), true);
 });

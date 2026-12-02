@@ -36,6 +36,11 @@ export function targetsSelection(target, route, q) {
     return q.root?.kind === 'ref' && (ref?.kind === 'file' && ref.path === target.path ||
       ref?.kind === 'symbol' && ref.symbol_id === target.id);
   }
+  if (route === api + '/context/pack' && q.selector?.kind === 'ref') {
+    const symbol = q.selector.ref;
+    return Boolean(pin && q.selector.service_id === member.service_id && symbol?.kind === 'symbol' &&
+      symbol.symbol_id === target.id && keys.every(key => symbol[key] === member[key]));
+  }
   if (!ref || ref.path !== target.path) return false;
   if (route === api + '/context/pack') return ref.kind === 'source_position' &&
     ref.byte_offset >= target.range.start_byte && ref.byte_offset < target.range.end_byte;
