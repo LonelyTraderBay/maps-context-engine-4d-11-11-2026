@@ -157,7 +157,7 @@ func (b *windowsRevisionReads) WorkspaceStatus(ctx context.Context, p app.CorePr
 }
 
 func (b *windowsRevisionReads) Locate(ctx context.Context, p app.CorePrincipal, request model.LocateRequest, options app.CoreCallOptions) (blocks [][]byte, err error) {
-	if request.Query == nil || request.Position != nil || request.Package != nil || len(request.Kinds) != 0 || request.Path != nil {
+	if request.RelationFocus != "" || request.Query == nil || request.Position != nil || request.Package != nil || len(request.Kinds) != 0 || request.Path != nil {
 		return nil, app.ErrCoreUnsupported
 	}
 	err = b.withRevision(ctx, func(publication sqlite.WindowsRevisionPublication, stage *index.RevisionStage) error {

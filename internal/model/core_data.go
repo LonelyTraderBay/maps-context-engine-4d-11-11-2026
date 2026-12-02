@@ -30,6 +30,7 @@ type LocateData struct {
 	Operation  string           `json:"operation"`
 	Candidates []Candidate      `json:"candidates"`
 	Excerpts   []LocatedExcerpt `json:"excerpts,omitempty"`
+	Relations  []LocateRelation `json:"relations,omitempty"`
 }
 type LocatedExcerpt struct {
 	SourceRef SourceRef `json:"source_ref"`
@@ -150,7 +151,7 @@ func DecodeLocateDataJSON(data []byte, maxBytes int) (LocateData, error) {
 	if _, err := DecodeIdentityJSON(data, maxBytes); err != nil {
 		return r, err
 	}
-	f, err := optionalObject(data, maxBytes, "operation", "candidates", "excerpts")
+	f, err := optionalObject(data, maxBytes, "operation", "candidates", "excerpts", "relations")
 	if err != nil {
 		return r, err
 	}
@@ -196,6 +197,29 @@ func DecodeLocateDataJSON(data []byte, maxBytes int) (LocateData, error) {
 			}
 			x.SourceRef = ref
 			r.Excerpts = append(r.Excerpts, x)
+		}
+	}
+	if raw, exists := f["relations"]; exists {
+		var relations []json.RawMessage
+		if err := json.Unmarshal(raw, &relations); err != nil || len(relations) > 4 {
+			return LocateData{}, fmt.Errorf("invalid locate relations")
+		}
+		for _, item := range relations {
+			relation, err := decodeLocateRelationJSON(item, maxBytes)
+			if err != nil {
+				return LocateData{}, err
+			}
+			if relation.ExcerptIndex < 0 || relation.ExcerptIndex >= len(r.Excerpts) {
+				return LocateData{}, fmt.Errorf("invalid locate relation excerpt index")
+			}
+			site := relation.Site
+			excerpt := r.Excerpts[relation.ExcerptIndex].SourceRef
+			if site.Path != excerpt.Path || site.ContentHash != excerpt.ContentHash ||
+				site.WorktreeID != excerpt.WorktreeID || site.ProfileID != excerpt.ProfileID || site.GenerationID != excerpt.GenerationID ||
+				site.Range.StartByte < excerpt.Range.StartByte || site.Range.EndByte > excerpt.Range.EndByte {
+				return LocateData{}, fmt.Errorf("locate relation site is outside its excerpt")
+			}
+			r.Relations = append(r.Relations, relation)
 		}
 	}
 	return r, nil

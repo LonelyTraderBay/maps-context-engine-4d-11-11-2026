@@ -18,17 +18,18 @@ type StatusRequest struct {
 	Verify *string       `json:"verify,omitempty"`
 }
 type LocateRequest struct {
-	Scope    *ScopeRequest     `json:"scope,omitempty"`
-	Mode     string            `json:"mode"`
-	Focus    string            `json:"focus,omitempty"`
-	Match    string            `json:"match,omitempty"`
-	Query    *string           `json:"query,omitempty"`
-	Position *PositionSelector `json:"position,omitempty"`
-	Kinds    []string          `json:"kinds,omitempty"`
-	Package  *string           `json:"package,omitempty"`
-	Path     *string           `json:"path,omitempty"`
-	Limit    int64             `json:"limit"`
-	Cursor   *string           `json:"cursor,omitempty"`
+	Scope         *ScopeRequest     `json:"scope,omitempty"`
+	Mode          string            `json:"mode"`
+	Focus         string            `json:"focus,omitempty"`
+	RelationFocus string            `json:"relation_focus,omitempty"`
+	Match         string            `json:"match,omitempty"`
+	Query         *string           `json:"query,omitempty"`
+	Position      *PositionSelector `json:"position,omitempty"`
+	Kinds         []string          `json:"kinds,omitempty"`
+	Package       *string           `json:"package,omitempty"`
+	Path          *string           `json:"path,omitempty"`
+	Limit         int64             `json:"limit"`
+	Cursor        *string           `json:"cursor,omitempty"`
 }
 
 func optionalObject(data []byte, maxBytes int, allowed ...string) (map[string]json.RawMessage, error) {
@@ -87,7 +88,7 @@ func DecodeStatusRequestJSON(data []byte, maxBytes int) (StatusRequest, error) {
 }
 func DecodeLocateRequestJSON(data []byte, maxBytes int) (LocateRequest, error) {
 	var r LocateRequest
-	fields, err := optionalObject(data, maxBytes, "scope", "mode", "focus", "match", "query", "position", "kinds", "package", "path", "limit", "cursor")
+	fields, err := optionalObject(data, maxBytes, "scope", "mode", "focus", "relation_focus", "match", "query", "position", "kinds", "package", "path", "limit", "cursor")
 	if err != nil {
 		return r, err
 	}
@@ -140,6 +141,10 @@ func DecodeLocateRequestJSON(data []byte, maxBytes int) (LocateRequest, error) {
 	}
 	if _, hasFocus := fields["focus"]; hasFocus && (body.Mode != "evidence" || body.Focus != "route") {
 		return LocateRequest{}, fmt.Errorf("invalid evidence focus")
+	}
+	if _, hasRelationFocus := fields["relation_focus"]; hasRelationFocus &&
+		(body.Mode != "evidence" || body.Focus != "" || (body.RelationFocus != "callers" && body.RelationFocus != "dependencies")) {
+		return LocateRequest{}, fmt.Errorf("invalid locate relation focus")
 	}
 	if _, hasMatch := fields["match"]; hasMatch && (body.Mode != "evidence" || body.Match != "question") {
 		return LocateRequest{}, fmt.Errorf("invalid evidence match")
