@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/overview"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/snapshot"
 )
 
 // This fixture uses the actual SQLite staging and publication APIs, with fake
@@ -20,6 +23,11 @@ import (
 func publishedGraphFixture(t *testing.T, relations int, decorate ...func(*model.ProviderBatch)) (context.Context, *Store, *sql.DB, PublishedGraphRequest, model.ScopeVector) {
 	t.Helper()
 	store, stage := providerStageFixture(t)
+	return publishGraphFixture(t, store, stage, relations, decorate...)
+}
+
+func publishGraphFixture(t *testing.T, store *Store, stage StageProviderRequest, relations int, decorate ...func(*model.ProviderBatch)) (context.Context, *Store, *sql.DB, PublishedGraphRequest, model.ScopeVector) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
 	manifest := stage.Capture.Snapshot.Manifest()
@@ -60,6 +68,52 @@ func publishedGraphFixture(t *testing.T, relations int, decorate ...func(*model.
 	}
 	r := PublishedGraphRequest{Member: member, VectorDigest: scope.VectorDigest, AuthorizeGeneration: func(context.Context, string, string, string, int64) error { return nil }, AuthorizePath: stage.Capture.Authorize, Scanner: stage.Capture.Scanner, MaxManifestBytes: 8192, MaxFileBytes: 1024, MaxSourceBytes: 1024, MaxFactBytes: 65536, MaxFacts: 100}
 	return ctx, store, store.writer, r, scope
+}
+
+func publishedGraphFixtureWithPaths(t *testing.T, paths []string, decorate func(*model.ProviderBatch)) (context.Context, *Store, *sql.DB, PublishedGraphRequest, model.ScopeVector) {
+	t.Helper()
+	store, _, begin := beginFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	manifest := begin.Snapshot.Manifest()
+	manifest.SnapshotDigest = ""
+	main, _ := begin.Snapshot.File("main.go")
+	files := []snapshot.File{main}
+	classes := []FileClassification{{Path: "main.go", Kind: "go"}}
+	for _, path := range paths {
+		file, err := snapshot.NewFile(path, []byte("// "+path+"\n"), 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, length := file.ContentHash(), int64(file.Len())
+		manifest.Files = append(manifest.Files, model.ManifestFile{Path: path, Status: "captured", ContentHash: &hash, ByteLength: &length})
+		files = append(files, file)
+		classes = append(classes, FileClassification{Path: path, Kind: "go"})
+	}
+	var err error
+	begin.Snapshot, err = snapshot.Freeze(manifest, files, 8192, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Slice(classes, func(i, j int) bool { return classes[i].Path < classes[j].Path })
+	if err := store.BeginGeneration(ctx, begin); err != nil {
+		t.Fatal(err)
+	}
+	scanner, err := policy.NewScanner(1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := CaptureWrite{GenerationID: begin.GenerationID, JobID: begin.JobID, PolicyEpoch: begin.PolicyEpoch,
+		Snapshot: begin.Snapshot, Writer: begin.Writer, Scanner: scanner, MaxManifestBytes: 8192, MaxSourceBytes: 1024, Authorize: CaptureAuthorizer(begin.Authorize)}
+	if err := store.StageFiles(ctx, StageFilesRequest{Capture: capture, Files: classes}); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := store.BeginProviderStage(ctx, capture, begin.Authorize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := StageProviderRequest{Capture: capture, Stream: stream, Batch: providerBatchFixture(), MaxFrameBytes: 65536}
+	return publishGraphFixture(t, store, stage, 0, decorate)
 }
 
 func TestRouteNeighborhoodCompletesHandlerPathBeforeSiblings(t *testing.T) {
@@ -119,6 +173,139 @@ func TestReadNeighborhoodBoundsRelationsAndAuthorizesCapturedSources(t *testing.
 	if result, err := store.ReadNeighborhood(ctx, request); !errors.Is(err, denied) || len(result.Symbols) != 0 {
 		t.Fatal("neighborhood disclosed facts for a denied source path")
 	}
+}
+
+func TestReadNeighborhoodAuthorizedRelationsOnlyDoesNotRevealDeniedEdges(t *testing.T) {
+	for _, tc := range []struct {
+		name, direction, endpointPath, sitePath string
+	}{
+		{"source", "incoming", "hidden.go", "auxiliary.go"},
+		{"target", "outgoing", "hidden.go", "auxiliary.go"},
+		{"site", "outgoing", "auxiliary.go", "hidden.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(includeDenied bool) PublishedNeighborhood {
+				ctx, store, _, graph, _ := publishedGraphFixtureWithPaths(t, []string{"auxiliary.go", "hidden.go"}, func(batch *model.ProviderBatch) {
+					other := batch.Symbols[0]
+					other.SymbolID, other.Name, other.Path = "other", "Other", &tc.endpointPath
+					batch.Symbols = append(batch.Symbols, other)
+					root, otherID := "symbol", "other"
+					visible := model.RelationFact{RelationID: "visible", SourceSymbolID: root, TargetSymbolID: &root,
+						Kind: "CALLS_INTERFACE", EvidenceKind: "type_resolved", SitePath: "main.go",
+						Range: model.ByteRange{StartByte: 0, EndByte: 7}, Reason: "fixture call"}
+					batch.Relations = append(batch.Relations, visible)
+					if includeDenied {
+						for _, id := range []string{"hidden-1", "hidden-2", "hidden-3"} {
+							denied := visible
+							denied.RelationID, denied.Kind, denied.SitePath = id, "CALLS_DIRECT", tc.sitePath
+							if tc.direction == "incoming" {
+								denied.SourceSymbolID = otherID
+							} else {
+								denied.TargetSymbolID = &otherID
+							}
+							batch.Relations = append(batch.Relations, denied)
+						}
+					}
+				})
+				request := authorizedNeighborhoodFixtureRequest(graph, tc.direction)
+				request.MaxNodes, request.MaxEdges = 1, 1
+				request.MaxSourceBytes = int64(len("package main\n"))
+				request.File.AuthorizePath = func(_ context.Context, _, path, _ string, _ int64) error {
+					if path == "hidden.go" {
+						return fmt.Errorf("fixture denial: %w", policy.ErrDeniedPath)
+					}
+					return nil
+				}
+				result, err := store.ReadNeighborhood(ctx, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return result
+			}
+			absent, denied := read(false), read(true)
+			if len(denied.Relations) != 1 || denied.Relations[0].RelationID != "visible" ||
+				len(denied.Symbols) != 1 || denied.Symbols[0].SymbolID != "symbol" ||
+				len(denied.Files) != 1 || len(denied.Files["main.go"].Bytes) == 0 || denied.Limited {
+				t.Fatalf("expected only the later authorized edge and its source, got %+v", denied)
+			}
+			if !reflect.DeepEqual(denied.Symbols, absent.Symbols) || !reflect.DeepEqual(denied.Relations, absent.Relations) ||
+				!reflect.DeepEqual(denied.Files, absent.Files) || !reflect.DeepEqual(denied.Coverage, absent.Coverage) ||
+				denied.Limited != absent.Limited {
+				t.Fatalf("denied edge changed the public view: denied=%+v absent=%+v", denied, absent)
+			}
+			if denied.Coverage.Status != "partial" || len(denied.Coverage.Capabilities) != 1 || len(denied.Coverage.Gaps) != 0 {
+				t.Fatalf("expected bounded coverage with provider capability and no workspace gaps: %+v", denied.Coverage)
+			}
+		})
+	}
+}
+
+func TestReadNeighborhoodAuthorizedRelationsOnlyPreservesReadChecks(t *testing.T) {
+	ctx, store, db, graph, _ := publishedGraphFixture(t, 0, func(batch *model.ProviderBatch) {
+		root := "symbol"
+		for _, id := range []string{"first", "second"} {
+			batch.Relations = append(batch.Relations, model.RelationFact{RelationID: id, SourceSymbolID: root,
+				TargetSymbolID: &root, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "main.go",
+				Range: model.ByteRange{StartByte: 0, EndByte: 7}, Reason: "fixture call"})
+		}
+	})
+	request := authorizedNeighborhoodFixtureRequest(graph, "outgoing")
+	request.MaxEdges = 1
+	if result, err := store.ReadNeighborhood(ctx, request); err != nil || !result.Limited || len(result.Relations) != 1 {
+		t.Fatalf("authorized overflow did not set the edge limit: %+v, %v", result, err)
+	}
+
+	revoked := request
+	checks := 0
+	revoked.File.AuthorizeGeneration = func(context.Context, string, string, string, int64) error {
+		checks++
+		if checks == 2 {
+			return model.ErrScopeChanged
+		}
+		return nil
+	}
+	if result, err := store.ReadNeighborhood(ctx, revoked); !errors.Is(err, model.ErrScopeChanged) || len(result.Relations) != 0 {
+		t.Fatalf("revoked scope returned a view: %+v, %v", result, err)
+	}
+	for _, authorityErr := range []error{model.ErrScopeChanged, context.Canceled, errors.Join(policy.ErrDeniedPath, model.ErrScopeChanged)} {
+		failedPath := request
+		checks := 0
+		failedPath.File.AuthorizePath = func(context.Context, string, string, string, int64) error {
+			checks++
+			if checks > 1 {
+				return authorityErr
+			}
+			return nil
+		}
+		if result, err := store.ReadNeighborhood(ctx, failedPath); !errors.Is(err, authorityErr) || len(result.Relations) != 0 {
+			t.Fatalf("path authority error was suppressed: %+v, %v, want %v", result, err, authorityErr)
+		}
+	}
+
+	// Simulate storage corruption after publication, preserving the byte length.
+	var trigger string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='content_blob_no_update'`).Scan(&trigger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TRIGGER content_blob_no_update`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE content_blobs SET bytes=CAST('Package main'||char(10) AS BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := store.ReadNeighborhood(ctx, request); !errors.Is(err, ErrBlobMismatch) || len(result.Relations) != 0 {
+		t.Fatalf("corrupt source returned a view: %+v, %v", result, err)
+	}
+}
+
+func authorizedNeighborhoodFixtureRequest(graph PublishedGraphRequest, direction string) NeighborhoodRequest {
+	return NeighborhoodRequest{File: PublishedFileRequest{ProfileID: graph.Member.ProfileID, GenerationID: graph.Member.GenerationID,
+		AuthorizeGeneration: graph.AuthorizeGeneration, AuthorizePath: graph.AuthorizePath, Scanner: graph.Scanner,
+		MaxManifestBytes: graph.MaxManifestBytes, MaxFileBytes: graph.MaxFileBytes},
+		Root: "symbol", Direction: direction, Depth: 1, MaxNodes: 5, MaxEdges: 4, MaxSourceBytes: 1024, AuthorizedRelationsOnly: true}
 }
 
 func TestFocusedGraphSurvivesUnrelatedCatalogBudget(t *testing.T) {

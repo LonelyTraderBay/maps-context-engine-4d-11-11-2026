@@ -8,7 +8,10 @@ import (
 	"strings"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
 )
+
+const maxNeighborhoodEdges = 64
 
 type NeighborhoodRequest struct {
 	File                      PublishedFileRequest
@@ -17,6 +20,8 @@ type NeighborhoodRequest struct {
 	Depth, MaxNodes, MaxEdges int
 	MaxSourceBytes            int64
 	FollowJSXReads            bool
+	// AuthorizedRelationsOnly projects source-backed relations for one step and direction.
+	AuthorizedRelationsOnly bool
 }
 
 type PublishedNeighborhood struct {
@@ -39,8 +44,9 @@ type JSXVariableRead struct {
 func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (PublishedNeighborhood, error) {
 	if r.File.Scanner == nil || r.File.AuthorizePath == nil || r.File.MaxFileBytes < 1 ||
 		r.MaxSourceBytes < 1 || r.Root == "" || len(r.Root) > 512 || r.Depth < 1 || r.Depth > 4 ||
-		r.MaxNodes < 1 || r.MaxNodes > 48 || r.MaxEdges < 1 || r.MaxEdges > 64 ||
-		len(r.Kinds) > 32 || r.Direction != "incoming" && r.Direction != "outgoing" && r.Direction != "both" {
+		r.MaxNodes < 1 || r.MaxNodes > 48 || r.MaxEdges < 1 || r.MaxEdges > maxNeighborhoodEdges ||
+		len(r.Kinds) > 32 || r.Direction != "incoming" && r.Direction != "outgoing" && r.Direction != "both" ||
+		r.AuthorizedRelationsOnly && (r.Depth != 1 || r.Direction == "both" || r.FollowJSXReads) {
 		return PublishedNeighborhood{}, ErrInvalidStore
 	}
 	for _, kind := range r.Kinds {
@@ -59,6 +65,9 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 			for _, file := range manifest.Files {
 				entries[file.Path] = file
 			}
+			authorizePath := func(path string) error {
+				return r.File.AuthorizePath(ctx, generation.Identity.WorktreeID, path, generation.PolicyDigest, generation.PolicyEpoch)
+			}
 			var sourceBytes int64
 			checkRange := func(path string, span model.ByteRange) error {
 				file, ok := view.Files[path]
@@ -70,7 +79,7 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 					if *entry.ByteLength > r.MaxSourceBytes-sourceBytes {
 						return ErrCaptureLimit
 					}
-					if err := r.File.AuthorizePath(ctx, generation.Identity.WorktreeID, path, generation.PolicyDigest, generation.PolicyEpoch); err != nil {
+					if err := authorizePath(path); err != nil {
 						return err
 					}
 					data, err := readPublishedBlob(ctx, tx, generation.GenerationID, entry, r.File.Scanner, r.File.MaxFileBytes)
@@ -92,8 +101,19 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 			if err != nil {
 				return err
 			}
-			ids, relations, limited, err := walkNeighborhood(ctx, tx, generation.GenerationID, r,
-				root.Kind == "route" && r.Direction == "outgoing")
+			var allowRelation func(model.RelationFact) (bool, error)
+			if r.AuthorizedRelationsOnly {
+				if root.Path != nil {
+					if err := authorizePath(*root.Path); err != nil {
+						return err
+					}
+				}
+				allowRelation = func(relation model.RelationFact) (bool, error) {
+					return authorizeNeighborhoodRelation(ctx, tx, generation.GenerationID, root, relation, authorizePath)
+				}
+			}
+			ids, relations, limited, err := walkNeighborhoodMatching(ctx, tx, generation.GenerationID, r,
+				root.Kind == "route" && r.Direction == "outgoing", allowRelation)
 			if err != nil {
 				return err
 			}
@@ -144,6 +164,14 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 				}
 			}
 			view.Coverage, _, err = readPublishedCoverage(ctx, tx, generation.GenerationID, generation.State, r.File.Scanner, 16<<10)
+			if err == nil && r.AuthorizedRelationsOnly {
+				if view.Coverage.Status == "supported_scope_complete" {
+					view.Coverage.Status = "partial"
+				}
+				// Workspace gaps may contain counts or source refs outside the projection.
+				view.Coverage.Gaps = []model.Gap{}
+				view.Coverage.ScopeDescription = "Bounded one-step neighborhood of authorized source-backed relations."
+			}
 			return err
 		})
 	if err != nil {
@@ -151,6 +179,53 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 	}
 	view.Generation = generation
 	return view, nil
+}
+
+func authorizeNeighborhoodRelation(ctx context.Context, tx *sql.Tx, generation string, root model.SymbolFact,
+	relation model.RelationFact, authorizePath func(string) error) (bool, error) {
+	if root.Path == nil || relation.TargetSymbolID == nil {
+		return false, nil
+	}
+	otherID := relation.SourceSymbolID
+	if otherID == root.SymbolID {
+		otherID = *relation.TargetSymbolID
+	}
+	other := root
+	if otherID != root.SymbolID {
+		var err error
+		other, err = neighborhoodSymbol(ctx, tx, generation, otherID)
+		if err != nil {
+			return false, err
+		}
+		if other.Path == nil {
+			return false, nil
+		}
+	}
+	allowed := true
+	for i, path := range [...]string{*root.Path, *other.Path, relation.SitePath} {
+		if i > 0 && path == *root.Path || i == 2 && path == *other.Path {
+			continue
+		}
+		if err := authorizePath(path); err != nil {
+			if !deniedNeighborhoodPath(err) {
+				return false, err
+			}
+			allowed = false
+		}
+	}
+	return allowed, nil
+}
+
+func deniedNeighborhoodPath(err error) bool {
+	// A wrapped denial is safe to omit. Joined errors may also carry a
+	// scope or integrity failure and must propagate.
+	for err != nil {
+		if err == policy.ErrDeniedPath {
+			return true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
 }
 
 func neighborhoodSymbol(ctx context.Context, tx *sql.Tx, generation, id string) (_ model.SymbolFact, resultErr error) {
@@ -173,6 +248,11 @@ func neighborhoodSymbol(ctx context.Context, tx *sql.Tx, generation, id string) 
 }
 
 func walkNeighborhood(ctx context.Context, tx *sql.Tx, generation string, r NeighborhoodRequest, followPaths bool) ([]string, []model.RelationFact, bool, error) {
+	return walkNeighborhoodMatching(ctx, tx, generation, r, followPaths, nil)
+}
+
+func walkNeighborhoodMatching(ctx context.Context, tx *sql.Tx, generation string, r NeighborhoodRequest, followPaths bool,
+	allowRelation func(model.RelationFact) (bool, error)) ([]string, []model.RelationFact, bool, error) {
 	ids := []string{r.Root}
 	known := map[string]bool{r.Root: true}
 	seen := make(map[string]bool)
@@ -185,13 +265,28 @@ func walkNeighborhood(ctx context.Context, tx *sql.Tx, generation string, r Neig
 	}
 	expand := func(id string, next func(string) error) error {
 		for _, direction := range directions {
-			found, err := neighborhoodEdges(ctx, tx, generation, id, direction, r.Kinds, r.MaxEdges+1)
+			scanLimit := r.MaxEdges + 1
+			if allowRelation != nil {
+				// Spend public limits only after authorization. Even if this
+				// internal scan stops early, coverage is always bounded.
+				scanLimit = maxNeighborhoodEdges + 1
+			}
+			found, err := neighborhoodEdges(ctx, tx, generation, id, direction, r.Kinds, scanLimit)
 			if err != nil {
 				return err
 			}
 			for _, edge := range found {
 				if seen[edge.RelationID] {
 					continue
+				}
+				if allowRelation != nil {
+					allowed, err := allowRelation(edge)
+					if err != nil {
+						return err
+					}
+					if !allowed {
+						continue
+					}
 				}
 				other := edge.SourceSymbolID
 				if direction == "outgoing" {
@@ -220,7 +315,7 @@ func walkNeighborhood(ctx context.Context, tx *sql.Tx, generation string, r Neig
 					}
 				}
 			}
-			limited = limited || len(found) > r.MaxEdges
+			limited = limited || allowRelation == nil && len(found) > r.MaxEdges
 		}
 		return nil
 	}
