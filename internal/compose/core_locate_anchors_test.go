@@ -158,14 +158,13 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 	t.Run("Go position and snippet fallback", func(t *testing.T) {
 		for _, tc := range []struct {
 			path, refKind, phrase string
-			unproven              bool
 		}{
-			{"unique.go", "symbol", "deep anchor payload", false},
-			{"method.go", "symbol", "method anchor findings", false},
-			{"short.go", "file", "magic probe value", true},
-			{"overlap.go", "file", "magic probe value", true},
-			{"unindexed.go", "file", "magic probe value", true},
-			{"constant.go", "file", "unowned crisp fragment", true},
+			{"unique.go", "symbol", "deep anchor payload"},
+			{"method.go", "symbol", "method anchor findings"},
+			{"short.go", "file", "magic probe value"},
+			{"overlap.go", "file", "magic probe value"},
+			{"unindexed.go", "file", "magic probe value"},
+			{"constant.go", "file", "unowned crisp fragment"},
 		} {
 			t.Run(tc.path, func(t *testing.T) {
 				request := request
@@ -191,7 +190,7 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 					len(got.Data.Excerpts) != 1 || got.Data.Excerpts[0].SourceRef.Path != tc.path ||
 					!strings.Contains(got.Data.Excerpts[0].Content, tc.phrase) ||
 					tc.path == "unique.go" && strings.Contains(got.Data.Excerpts[0].Content, "func Probe()") ||
-					hasGap(got.Coverage.Gaps, "LOCATE_RELATION_UNPROVEN") != tc.unproven || len(got.Data.Relations) != 0 {
+					!hasGap(got.Coverage.Gaps, "LOCATE_RELATION_UNPROVEN") || len(got.Data.Relations) != 0 {
 					t.Fatalf("unexpected Go root or fallback snippet: %s", blocks[0])
 				}
 			})
@@ -243,7 +242,7 @@ func (l locateRootsTestLease) HoldIndexStream(ctx context.Context, _, _ string) 
 }
 func (locateRootsTestLease) Close() error { return nil }
 
-func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend, search.Request, ScopeObservation) {
+func publishLocateRootsFixture(t *testing.T, ctx context.Context, extra ...model.RelationFact) (*CoreBackend, search.Request, ScopeObservation) {
 	t.Helper()
 	const worktree, generation, job = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
 	const source = "package fixture\nfunc Probe() string { return \"magic probe value\" }\n"
@@ -281,7 +280,7 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 	var files []snapshot.File
 	var classes []index.FileClassification
 	var symbols []model.SymbolFact
-	var relations []model.RelationFact
+	relations := extra
 	for _, path := range []string{"ReviewOrders.tsx", "constant.go", "method.go", "overlap.go", "routes.ts", "short.go", "unindexed.go", "unique.go"} {
 		body, kind := source, "go"
 		switch path {
@@ -293,6 +292,9 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 			body = "package fixture\ntype Inspector struct{}\nfunc (Inspector) Inspect() string { return \"method anchor findings\" }\n"
 		case "routes.ts":
 			body, kind = "/orders OrderScreen", "typescript"
+			if len(extra) > 0 {
+				body += "\nRunScreen(); // café\n" + "a" + strings.Repeat("界", 614) + "RunScreen();\n"
+			}
 		case "unique.go":
 			body = "package fixture\nfunc Probe() string {\n" + strings.Repeat("\t// padding\n", 60) +
 				"\treturn \"magic probe value deep anchor payload\"\n}\n"
@@ -312,7 +314,7 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 				Kind: "function", Name: "RunScreen", QualifiedName: path + "#RunScreen", ScopeKey: "screen"})
 		case "routes.ts":
 			routeSpan := model.ByteRange{StartByte: 0, EndByte: 7}
-			componentSpan := model.ByteRange{StartByte: 8, EndByte: length}
+			componentSpan := model.ByteRange{StartByte: 8, EndByte: 19}
 			componentID := "order-screen"
 			symbols = append(symbols, model.SymbolFact{SymbolID: "orders-route", Path: &path, Range: &routeSpan,
 				Kind: "route", Name: "/orders", QualifiedName: "routes.ts#/orders", ScopeKey: "routes"},
@@ -396,9 +398,17 @@ func publishLocateRootsFixture(t *testing.T, ctx context.Context) (*CoreBackend,
 		SnapshotDigest: snapshotDigest, PolicyDigest: digest, PolicyEpoch: 1}
 	scope := ScopeObservation{Vector: model.ScopeVector{Members: []model.ScopeMember{member}},
 		Binding: catalog.Binding{Policy: model.PolicyConfig{MaxSourceBytes: maxBytes}, Profile: profile}}
+	scope.Vector.Kind, scope.Vector.CatalogIncarnation = "single", job
+	scope.Vector.UnavailableMembers = []model.MemberUnavailable{}
+	scope.Vector.Members[0].RecordsIncarnation = job
+	scope.Vector.Members[0].BindingRevision, scope.Vector.Members[0].RecordEpoch = 1, 1
+	scope.Vector.VectorDigest, err = model.ComputeScopeVectorDigest(scope.Vector, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
 	authority := &BoundCoreAuthority{AuthorizeBoundPath: func(ctx context.Context, _ app.CorePrincipal, _ model.PolicyConfig, _ string) error {
 		return ctx.Err()
 	}}
 	return &CoreBackend{Reader: &ScopeReader{Index: store}, Authority: authority,
-		limits: model.CoreRuntimeLimits{MaxSourceBytesPerSnapshot: maxBytes}}, request, scope
+		limits: model.CoreRuntimeLimits{MaxSourceBytesPerSnapshot: maxBytes, MaxGraphDepth: 3, MaxGraphNodes: 48, MaxGraphEdges: 64}}, request, scope
 }

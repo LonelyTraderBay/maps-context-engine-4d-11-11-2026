@@ -1,0 +1,170 @@
+package compose
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"unicode/utf8"
+
+	"testing"
+	"time"
+
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/model"
+	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/policy"
+)
+
+func TestLocateRelationEvidenceDirectionsAndBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	caller, callee := "order-screen", "review-orders-screen"
+	target := "RunScreen"
+	site := int64(len("/orders OrderScreen\n"))
+	edge := model.RelationFact{RelationID: "call", SourceSymbolID: caller, TargetSymbolID: &callee, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts", Range: model.ByteRange{StartByte: site, EndByte: site + 9}}
+	dispatch, ref, long := edge, edge, edge
+	dispatch.RelationID, dispatch.Kind = "interface", "CALLS_INTERFACE"
+	ref.RelationID, ref.Kind, ref.EvidenceKind = "ref", "REFERS_TO", "syntax_exact"
+	long.RelationID = "long"
+	long.Range.StartByte += int64(len("RunScreen(); // café\n") + 1 + 3*614)
+	long.Range.EndByte = long.Range.StartByte + 9
+	lexical := ref
+	lexical.RelationID, lexical.EvidenceKind = "lexical", "text_match"
+	backend, base, scope := publishLocateRootsFixture(t, ctx, edge, dispatch, ref, long, lexical)
+	locate := func(query, focus string, cap int64) (model.LocateData, []model.Gap, int64) {
+		t.Helper()
+		options := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: cap, DeliveryMode: "mcp_dual"}
+		blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, model.LocateRequest{Mode: "evidence", Query: &query, Limit: 1, RelationFocus: focus}, options, scope, base)
+		if err != nil || len(blocks) != 2 || !bytes.Equal(blocks[0], blocks[1]) {
+			t.Fatalf("lookup %s/%s: %v (%d blocks)", query, focus, err, len(blocks))
+		}
+		var wire struct {
+			Data     json.RawMessage
+			Coverage model.Coverage
+			Budget   model.Budget
+		}
+		if err := json.Unmarshal(blocks[0], &wire); err != nil {
+			t.Fatal(err)
+		}
+		data, err := model.DecodeLocateDataJSON(wire.Data, 24576)
+		if err != nil || model.ValidateDeliveredBytes(wire.Budget, blocks) != nil || wire.Budget.SerializedBytes > cap {
+			t.Fatalf("invalid budget or relation evidence: %v", err)
+		}
+		return data, wire.Coverage.Gaps, wire.Budget.SerializedBytes
+	}
+	hasGap := func(gaps []model.Gap, code string) bool {
+		return slices.ContainsFunc(gaps, func(g model.Gap) bool { return g.Code == code })
+	}
+	for _, tc := range []struct {
+		q, focus string
+		kinds    []string
+	}{
+		{target, "callers", []string{"CALLS_DIRECT", "CALLS_INTERFACE"}}, {"OrderScreen", "dependencies", []string{"CALLS_DIRECT", "CALLS_INTERFACE", "REFERS_TO"}},
+		{target, "dependencies", nil}, {"OrderScreen", "callers", nil},
+	} {
+		data, gaps, _ := locate(tc.q, tc.focus, 20480)
+		if len(data.Relations) != len(tc.kinds) || len(data.Candidates) != 1 || !hasGap(gaps, "PROVIDER_COVERAGE_INCOMPLETE") || hasGap(gaps, "LOCATE_RELATION_UNPROVEN") != (len(tc.kinds) == 0) {
+			t.Fatalf("%s/%s: %d relations, gaps=%v", tc.q, tc.focus, len(data.Relations), gaps)
+		}
+		for i, r := range data.Relations {
+			if len(data.Excerpts) != 1 || r.Kind != tc.kinds[i] || r.From.Ref.SymbolID != caller || r.To.Ref.SymbolID != callee || r.ExcerptIndex != 0 || r.Site.Range != edge.Range || data.Excerpts[0].Content != "RunScreen(); // café\n" || r.Kind == "CALLS_INTERFACE" && r.EvidenceKind != "type_resolved" {
+				t.Fatalf("wrong edge/site: %+v, %+v", r, data.Excerpts)
+			}
+		}
+	}
+	data, gaps, size := locate(target, "callers", 4096)
+	t.Logf("4096-byte cap delivered %d bytes across both blocks", size)
+	if len(data.Candidates) != 0 || !hasGap(gaps, "LOCATE_RELATION_LIMITED") || len(data.Relations) != 0 || len(data.Excerpts) != 0 {
+		t.Fatalf("small dual budget: %+v, %v", data, gaps)
+	}
+	_, ambiguousGaps, _ := locate("Probe", "callers", 4096)
+	if !hasGap(ambiguousGaps, "LOCATE_RELATION_AMBIGUOUS") || !hasGap(ambiguousGaps, "LOCATE_RELATION_UNPROVEN") {
+		t.Fatalf("tight budget hid ambiguity or provenance: %v", ambiguousGaps)
+	}
+	data, gaps, size = locate(target, "callers", 9600)
+	t.Logf("9600-byte cap delivered %d bytes across both blocks", size)
+	if len(data.Candidates) != 1 || data.Candidates[0].Name != target || len(data.Relations) != 1 || data.Relations[0].Kind != "CALLS_DIRECT" || !hasGap(gaps, "LOCATE_RELATION_LIMITED") {
+		t.Fatalf("first evidence pair lost: %d edges, %v", len(data.Relations), gaps)
+	}
+	scope.Binding.Policy.DeniedGlobs = []string{"routes.ts"}
+	data, gaps, _ = locate(target, "callers", 20480)
+	if len(data.Relations) != 0 || len(data.Excerpts) != 0 || hasGap(gaps, "LOCATE_RELATION_LIMITED") || !hasGap(gaps, "LOCATE_RELATION_UNPROVEN") {
+		t.Fatalf("denied endpoint disclosed: %+v, %v", data, gaps)
+	}
+	// Five authorized sites on the same short line compete for four slots.
+	var five []model.RelationFact
+	start := site
+	for i := range 5 {
+		next := edge
+		next.RelationID = fmt.Sprintf("long-%d", i)
+		next.Range = model.ByteRange{StartByte: start + int64(i), EndByte: start + int64(i+1)}
+		five = append(five, next)
+	}
+	backend, base, scope = publishLocateRootsFixture(t, ctx, five...)
+	data, gaps, _ = locate(target, "callers", 20480)
+	if len(data.Relations) != 4 || len(data.Excerpts) != 1 || !hasGap(gaps, "LOCATE_RELATION_LIMITED") {
+		t.Fatalf("four-edge bound: %d relations, %d excerpts, %v", len(data.Relations), len(data.Excerpts), gaps)
+	}
+	if data.Relations[3].Site.Range != five[3].Range {
+		t.Fatal("unstable site order")
+	}
+	early := edge
+	early.Range.StartByte = site + int64(len("RunScreen(); // café\n")) + 1
+	early.Range.EndByte = early.Range.StartByte + 3
+	backend, base, scope = publishLocateRootsFixture(t, ctx, early)
+	data, _, _ = locate(target, "callers", 20480)
+	if len(data.Relations) != 1 || len(data.Excerpts) != 1 {
+		t.Fatal("lost a site early in a long line")
+	}
+	x := data.Excerpts[0]
+	if !utf8.ValidString(x.Content) || len(x.Content) != 1798 || x.Content[0] != 'a' {
+		t.Fatal("clipped excerpt lost UTF-8 boundary or site ordering")
+	}
+}
+
+func TestLocateRelationResponseRechecksEndpointPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	callee := "review-orders-screen"
+	source := model.RelationFact{RelationID: "call", SourceSymbolID: "order-screen", TargetSymbolID: &callee, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts", Range: model.ByteRange{StartByte: 20, EndByte: 29}}
+	backend, base, scope := publishLocateRootsFixture(t, ctx, source)
+	target := "RunScreen"
+	options := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 20480, DeliveryMode: "mcp_dual"}
+	lookup := model.LocateRequest{Mode: "evidence", Query: &target, Limit: 1, RelationFocus: "callers"}
+	blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct{ Data json.RawMessage }
+	if err := json.Unmarshal(blocks[0], &wire); err != nil {
+		t.Fatal(err)
+	}
+	data, err := model.DecodeLocateDataJSON(wire.Data, 20480)
+	if err != nil || len(data.Relations) != 1 {
+		t.Fatalf("expected an authorized relation before revocation: %v", err)
+	}
+	r := data.Relations[0]
+	for _, deniedRef := range []model.SourceRef{r.From.SourceRef, r.To.SourceRef, r.Site} {
+		err := authorizeLocateRelations(data, func(ref model.GraphRef) error { _, err := model.MatchPinnedMember(scope.Vector, ref, nil); return err }, func(ref model.SourceRef) error {
+			if ref == deniedRef {
+				return policy.ErrDeniedPath
+			}
+			return nil
+		})
+		if !errors.Is(err, policy.ErrDeniedPath) {
+			t.Fatalf("did not recheck %v: %v", deniedRef, err)
+		}
+	}
+	backend.Authority.AuthorizeBoundPath = func(ctx context.Context, _ app.CorePrincipal, _ model.PolicyConfig, name string) error {
+		if name == source.SitePath {
+			return errors.New("authority unavailable")
+		}
+		return ctx.Err()
+	}
+	blocks, err = backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, base)
+	if len(blocks) != 0 || !errors.Is(err, app.ErrValidationAuthority) {
+		t.Fatalf("lost generic authority failure: %d blocks, %v", len(blocks), err)
+	}
+}

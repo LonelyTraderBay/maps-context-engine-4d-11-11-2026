@@ -283,8 +283,11 @@ func (a *BoundCoreAuthority) AuthorizeResponse(ctx context.Context, p app.CorePr
 		}
 	case model.LocateData:
 		query, ok := request.(model.LocateRequest)
-		if !ok || len(data.Excerpts) > 0 && query.Mode != "evidence" {
+		if !ok || len(data.Excerpts) > 0 && query.Mode != "evidence" || len(data.Relations) > 0 && (query.Mode != "evidence" || query.RelationFocus == "") {
 			return ErrAuthority
+		}
+		if err := authorizeLocateRelations(data, checkGraph, checkRef); err != nil {
+			return err
 		}
 		for _, excerpt := range data.Excerpts {
 			if err := checkRef(excerpt.SourceRef); err != nil {
@@ -502,4 +505,21 @@ func refIdentity(ref model.GraphRef) (model.GraphIdentity, bool) {
 		}
 	}
 	return model.GraphIdentity{}, false
+}
+
+func authorizeLocateRelations(data model.LocateData, checkGraph func(model.GraphRef) error, checkRef func(model.SourceRef) error) error {
+	for _, r := range data.Relations {
+		for _, ep := range []model.LocateRelationEndpoint{r.From, r.To} {
+			if err := checkGraph(&ep.Ref); err != nil {
+				return err
+			}
+			if err := checkRef(ep.SourceRef); err != nil {
+				return err
+			}
+		}
+		if err := checkRef(r.Site); err != nil {
+			return err
+		}
+	}
+	return nil
 }

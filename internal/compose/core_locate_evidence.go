@@ -132,7 +132,7 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	}
 	if relationFocus {
 		appendLocateRelationAmbiguity(&response, result)
-		return encodeResponse(response)
+		return b.locateRelations(ctx, request, response, scope, searchRequest, result.Symbols)
 	}
 	data := response.Data.(model.LocateData)
 	groups := make([][]model.LocatedExcerpt, 0, len(result.Symbols))

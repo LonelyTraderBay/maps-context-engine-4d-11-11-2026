@@ -57,6 +57,21 @@ func validateCoreResponseScope(response model.Response, maxBytes int) error {
 		if response.Scope == nil {
 			return ErrCoreBackend
 		}
+		for _, excerpt := range data.Excerpts {
+			if err := checkRef(excerpt.SourceRef); err != nil {
+				return err
+			}
+		}
+		for _, relation := range data.Relations {
+			for _, endpoint := range []model.LocateRelationEndpoint{relation.From, relation.To} {
+				if _, err := model.MatchPinnedMember(*response.Scope, &endpoint.Ref, nil); err != nil || checkRef(endpoint.SourceRef) != nil {
+					return ErrCoreBackend
+				}
+			}
+			if err := checkRef(relation.Site); err != nil {
+				return err
+			}
+		}
 		for _, candidate := range data.Candidates {
 			if _, err := model.MatchPinnedMember(*response.Scope, candidate.Ref, nil); err != nil || checkRefs(candidate.SourceRefs) != nil || checkEvidence(candidate.EvidenceRefs) != nil {
 				return ErrCoreBackend

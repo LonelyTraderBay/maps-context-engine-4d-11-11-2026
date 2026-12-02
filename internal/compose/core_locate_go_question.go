@@ -228,6 +228,10 @@ func (b *CoreBackend) locateGoQuestion(ctx context.Context, options app.CoreCall
 			appendGoLocateGap(&response, "LOCATE_RELATION_UNPROVEN", "At least one ranked section could not be attributed to a unique indexed Go function or method.")
 		}
 		appendLocateRelationAmbiguity(&response, result)
+		data := response.Data.(model.LocateData)
+		data.Excerpts = snippets
+		response.Data = data
+		return b.locateRelations(ctx, model.LocateRequest{RelationFocus: relationFocus}, response, scope, request, result.Symbols)
 	}
 	return fitGoLocateExcerpts(response, snippets)
 }
