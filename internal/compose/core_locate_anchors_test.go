@@ -99,6 +99,62 @@ func TestLocateRelationRootsKeepAmbiguityAndRequirePublishedGoSymbol(t *testing.
 			}
 		}
 	})
+	t.Run("denied screen hint only falls back to authorized Go", func(t *testing.T) {
+		prior := backend.Authority.AuthorizeBoundPath
+		t.Cleanup(func() { backend.Authority.AuthorizeBoundPath = prior })
+		var denied, goReads int
+		backend.Authority.AuthorizeBoundPath = func(ctx context.Context, _ app.CorePrincipal, _ model.PolicyConfig, path string) error {
+			if path == "ReviewOrders.tsx" {
+				denied++
+				return policy.ErrDeniedPath
+			}
+			if strings.HasSuffix(path, ".go") {
+				goReads++
+			}
+			return ctx.Err()
+		}
+		question := "Màn hình Review Orders cập nhật giá trị magic ở đâu?"
+		lookup := model.LocateRequest{Mode: "evidence", Match: "question", Query: &question, Limit: 3, RelationFocus: "dependencies"}
+		blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, request)
+		if err != nil || len(blocks) != 2 || denied == 0 || goReads == 0 ||
+			!strings.Contains(string(blocks[0]), "GO_QUESTION_CANDIDATES") ||
+			strings.Contains(string(blocks[0]), "ReviewOrders.tsx") {
+			t.Errorf("expected authorized Go source after denied TS hint: %d blocks, %d TS denials, %d Go reads, %v", len(blocks), denied, goReads, err)
+		}
+
+		denied, goReads = 0, 0
+		question, lookup.Limit = "inspect trên màn hình Review Orders?", 1
+		blocks, err = backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, request)
+		if err != nil || len(blocks) != 2 || denied == 0 || goReads <= 1 ||
+			!strings.Contains(string(blocks[0]), "GO_QUESTION_CANDIDATES") ||
+			strings.Contains(string(blocks[0]), "ReviewOrders.tsx") {
+			t.Errorf("expected authorized Go source after denied lookahead: %d blocks, %d TS denials, %d Go reads, %v", len(blocks), denied, goReads, err)
+		}
+
+		denied, goReads = 0, 0
+		question, lookup.Limit = "Review Orders quuxrender?", 3
+		blocks, err = backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, request)
+		if len(blocks) != 0 || !errors.Is(err, app.ErrValidationAuthority) || denied == 0 || goReads == 0 {
+			t.Errorf("expected original denial with no matching Go section: %d blocks, %d TS denials, %d Go reads, %v", len(blocks), denied, goReads, err)
+		}
+	})
+	t.Run("generation denial cannot fall back to Go", func(t *testing.T) {
+		request := request
+		calls := 0
+		request.AuthorizeGeneration = func(ctx context.Context, _, _, _ string, _ int64) error {
+			calls++
+			if calls == 1 {
+				return ErrAuthority
+			}
+			return ctx.Err()
+		}
+		question := "Màn hình Review Orders cập nhật giá trị magic ở đâu?"
+		lookup := model.LocateRequest{Mode: "evidence", Match: "question", Query: &question, Limit: 3, RelationFocus: "dependencies"}
+		blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, options, scope, request)
+		if len(blocks) != 0 || !errors.Is(err, app.ErrValidationAuthority) || calls != 1 {
+			t.Fatalf("generation denial enabled fallback: %d blocks after %d checks, %v", len(blocks), calls, err)
+		}
+	})
 	t.Run("Go position and snippet fallback", func(t *testing.T) {
 		for _, tc := range []struct {
 			path, refKind, phrase string

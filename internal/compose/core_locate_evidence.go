@@ -19,6 +19,8 @@ const locateEvidenceBudget = 20 << 10
 const locateRouteEvidenceBudget = 8 << 10
 const locateEvidenceRootLimit = 3
 
+var errLocateHintPathDenied = errors.New("optional locate hint path denied")
+
 var locateEvidenceRelations = []string{
 	"ROUTE_COMPONENT", "RENDERS_COMPONENT", "RENDERS_JSX", "BINDS_EVENT",
 	"CHECKS_CONDITION", "BRANCH_TRUE", "BRANCH_FALSE", "CALLS_DIRECT", "CALLS_INTERFACE",
@@ -77,12 +79,25 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		}
 		if len(result.Symbols) == 0 {
 			searchRequest.Mode, searchRequest.Query = "question", *request.Query
-			result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
-			if err == nil && goQuestion && relationFocus && !hasLocateScreenCandidate(searchRequest.Query, result) {
-				blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, request.RelationFocus)
-				if err != nil || blocks != nil {
-					return blocks, err
+			hintRequest := searchRequest
+			if goQuestion && relationFocus {
+				hintRequest.AuthorizePath = func(ctx context.Context, worktree, name, digest string, epoch int64) error {
+					if err := checkPath(ctx, worktree, name, digest, epoch); err != ErrAuthority {
+						return err
+					}
+					return errLocateHintPathDenied
 				}
+			}
+			result, err = b.searchLocateEvidenceSymbols(ctx, hintRequest, relationFocus)
+			hintDenied := isLocateHintPathDenied(err)
+			if goQuestion && relationFocus && (hintDenied || err == nil && !hasLocateScreenCandidate(searchRequest.Query, result)) {
+				blocks, goErr := b.locateGoQuestion(ctx, options, scope, searchRequest, request.RelationFocus)
+				if goErr != nil || blocks != nil {
+					return blocks, goErr
+				}
+			}
+			if hintDenied {
+				err = ErrAuthority
 			}
 		}
 	} else {
@@ -202,6 +217,23 @@ func (b *CoreBackend) searchLocateEvidenceSymbols(ctx context.Context, request s
 		}
 	}
 	return b.Reader.Index.Search(ctx, request)
+}
+
+func isLocateHintPathDenied(err error) bool {
+	// SQLite joins the query error with cleanup errors. Only a lone path
+	// denial permits the independent Go read.
+	for err != errLocateHintPathDenied {
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			return false
+		}
+		causes := joined.Unwrap()
+		if len(causes) != 1 {
+			return false
+		}
+		err = causes[0]
+	}
+	return true
 }
 
 func hasLocateScreenCandidate(question string, result search.Result) bool {
