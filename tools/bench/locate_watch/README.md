@@ -29,3 +29,22 @@ Harness gọi `TestWindowsPackagedProfileRoleVerification` và dùng vòng đờ
 - `race` chọn ba stable ID khác nhau. Sau khi hiển thị A, grader chọn B và giữ phản hồi nguồn B đã đối chiếu request/ref, generation cũ và bytes, giữ tiếp phản hồi tổng quan đầu tiên của generation kế tiếp, rồi bấm C trong giao diện trước khi cho refresh hoàn tất. Sau khi tải nguồn mới, grader trả phản hồi nguồn cũ cho mã giao diện và theo dõi thay đổi của nhãn lựa chọn, path, hash và văn bản đang hiển thị cho tới sau hai khung hình. Lịch trả phản hồi được điều khiển trong browser.
 - Các ca báo trạng thái chấp nhận cách diễn đạt tiếng Việt hoặc tiếng Anh cho “đã xóa” và “chưa xác minh/không đủ quyền”. Khi UI dùng cách diễn đạt tương đương nằm ngoài tập mẫu, đối chiếu thông báo quan sát được trước khi ghi kết luận.
 - Các test Node kiểm bộ so bằng chứng bằng fixture tổng hợp dương, nguồn thế hệ cũ và ký hiệu trùng tên sai định danh. Kết quả cuối của bản sửa phải dựa trên browser thật và suite cũ.
+
+## Đo A–B–C rồi C–B–A
+
+Chuẩn bị sáu checkout độc lập từ `d08c83c`. Sao chép cùng một `AGENTS.md`, graph AST (`graphify extract . --code-only --out artifacts`) và dependency từ lockfile vào từng checkout. Lưu binary, overlay, bài chấm và log ở ngoài sáu checkout. Ghi SHA-256 của prompt, graph và binary, commit của checkout, phiên bản CLI, model, reasoning effort và sandbox trước khi chạy. Giữ nguyên prompt, tool và giới hạn giữa hai lượt của mỗi nhóm.
+
+Trên Windows, dùng callback `testWindowsPackagedProfile` của fixture đóng gói với một bản sao nguồn cố định trong danh sách `copyTargets`. Đăng ký profile TypeScript `typed_when_available` với `web/explorer/tsconfig.json`, cấp quyền cho Node trong bundle đã xác minh rồi chạy `index --worktree-id … --profile-id …` để công bố generation. Giữ callback sống trong suốt phép đo. Truyền cùng binding cho hai binary qua `mce4d mcp --worktree-id … --profile-id …`. Trước khi chạy Codex, gọi B và C qua stdio, đối chiếu scope và kiểm byte, range và SHA-256 của excerpt cạnh TypeScript với nguồn cố định. Kiểm Go trên một profile Go riêng. Dừng fixture sau khi kết thúc các phiên.
+
+Chạy từng phiên bằng `codex exec --ignore-user-config --ephemeral --json --sandbox workspace-write` với cùng model và mức suy luận. Bước đầu chung là `query_graph` với seed `web/explorer/src/shell/App.tsx`, câu hỏi `Explorer Watch selection refresh`, depth 1 và budget 800 trên graph của bản sao. A dùng Graphify và tra cứu mã tại chỗ. B và C dùng thêm `mce4d_locate` từ binary tương ứng, trước khi tra cứu mã bổ sung. Ghi các lần shell bị từ chối, kết quả tool và mọi lần thử lại. Kiểm khả năng đọc, tìm, sửa trong bản sao bằng đúng cấu hình CLI trước khi diễn giải kết quả về hiệu năng.
+
+Với từng lượt, lưu JSONL sự kiện CLI, bản sửa gồm cả tệp mới, bản trả lời và log. Ghép từng request MCP với response có cùng ID để đếm lượt, byte và cạnh. Chỉ tính một lượt C dùng quan hệ khi **cùng lời gọi** có `relation_focus` và nhận ít nhất một cạnh có excerpt đã đối chiếu với bytes của snapshot. Chấm bản sửa bằng sáu ca native ở trên và kiểm thử hồi quy. Đối chiếu riêng ba mốc dẫn mã của câu trả lời với checkout sau khi sửa. Ghi rõ thiếu điều kiện môi trường hoặc số liệu.
+
+Lưu một mảng JSON gồm sáu biên nhận theo thứ tự `A,B,C,C,B,A`. Mỗi phần tử chứa `group`, `passed` (đạt bài chấm và hồi quy), `relation_focus`, `has_edge` (có cạnh được xác minh ở chính lời gọi opt-in), `usage` (mảng từ **mọi** sự kiện `turn.completed.usage`), `elapsed_ms` và `tool_counts` (đối tượng chứa các bộ đếm). Đặt `usage_complete: false` nếu phiên mất log hoặc có lần thử thiếu usage. Chi phí nhóm gồm cả lượt trượt. Token cache đã nằm trong input và được báo riêng. Tỷ lệ thiếu mẫu hoặc nhóm không có lượt đạt trả về `null`. Mốc 85% tính theo C/A, cần cả hai lượt C đúng và có dùng bằng chứng cạnh. C/B là tỷ lệ bổ sung.
+
+```powershell
+python -B -m unittest discover -s tools/bench/locate_watch -p test_report.py
+python -B tools/bench/locate_watch/report.py --receipts artifacts/pilot-trials/receipts.json
+```
+
+Một bài sửa Explorer với hai lượt mỗi nhóm chỉ đo được hành vi trong điều kiện và revision đã ghi.
