@@ -27,6 +27,7 @@ MAX_FILES = 2048
 MAX_MANIFEST = 16 << 20
 MAX_STREAM = 32 << 20
 MAX_NOTEBOOK = 512 << 10
+UTF8_BOM = b"\xef\xbb\xbf"
 ENV_DIRS = {".venv", "venv", "__pycache__", "site-packages"}
 SETUP_FILES = {"sitecustomize.py", "usercustomize.py", "pyvenv.cfg", "pyproject.toml", "setup.py", "setup.cfg"}
 LITERAL_TYPES = {bool: "bool", int: "int", float: "float", complex: "complex",
@@ -96,7 +97,9 @@ def module_name(path, root):
 
 
 def line_offsets(raw):
-    return [0] + [m.end() for m in re.finditer(rb"\r\n|\r|\n", raw)]
+    # AST columns omit the BOM, while subsequent line starts already count it.
+    first = len(UTF8_BOM) if raw.startswith(UTF8_BOM) else 0
+    return [first] + [m.end() for m in re.finditer(rb"\r\n|\r|\n", raw)]
 
 
 def definitions(tree, raw, path, package_key, module, gaps, enrich):
@@ -287,7 +290,7 @@ def analyze(start):
             continue
         package = stable_id("package", path, module_base)
         try:
-            tree = ast.parse(raw.decode("utf-8"), filename="<captured>", mode="exec")
+            tree = ast.parse(raw.removeprefix(UTF8_BOM).decode("utf-8"), filename="<captured>", mode="exec")
         except (UnicodeError, SyntaxError, RecursionError):
             gap_codes.add("PYTHON_PARSE_PARTIAL")
             if enrich:

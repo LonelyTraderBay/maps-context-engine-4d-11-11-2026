@@ -72,18 +72,18 @@ func testPackagedWindowsPython(t *testing.T, ctx context.Context, bin, installat
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := windowsLanguageSource{"base.py", "base_python", "def base_python():\n    return 12\n"}
+	base := windowsLanguageSource{"base.py", "base_python", "\ufeffdef base_python(): return 'café'\r\n"}
 	version := func(letter string) []windowsLanguageSource {
 		name := "watched_python"
-		body := "# 🗺 café\r\ndef " + name + "():\r\n    return '" + letter + "'\r\n"
+		body := "\ufeff# 🗺 café\r\ndef " + name + "():\r\n    return '" + letter + "'\r\n"
 		if mode == "typed_when_available" {
 			name = "WATCHED_LITERAL"
-			body = "# 🗺 café\r\n" + name + " = '" + letter + "'\r\n"
+			body = "\ufeff# 🗺 café\r\n" + name + " = '" + letter + "'\r\n"
 		}
 		return []windowsLanguageSource{{"watch.py", name, body}}
 	}
 	if mode == "typed_when_available" {
-		base.name, base.body = "BASE_LITERAL", "BASE_LITERAL = 12\n"
+		base.name, base.body = "BASE_LITERAL", "\ufeffBASE_LITERAL = 'café'\r\n"
 	}
 	canary := filepath.Join(target, "repo-executed")
 	sideEffect := "from pathlib import Path\nPath(" + fmt.Sprintf("%q", canary) + ").touch()\n"
@@ -238,6 +238,15 @@ func testPackagedWindowsLanguage(t *testing.T, ctx context.Context, bin, install
 							ref.Range.EndByte <= ref.Range.StartByte || ref.Range.EndByte > int64(len(src.body)) ||
 							!strings.Contains(src.body[ref.Range.StartByte:ref.Range.EndByte], src.name) {
 							t.Fatalf("source reference does not match capture: %s", raw)
+						}
+						if source, hasBOM := strings.CutPrefix(src.body, "\ufeff"); hasBOM {
+							if strings.HasPrefix(source, "#") {
+								_, source, _ = strings.Cut(source, "\r\n")
+							}
+							want := strings.TrimSuffix(source, "\r\n")
+							if got := src.body[ref.Range.StartByte:ref.Range.EndByte]; got != want {
+								t.Fatalf("BOM source range [%d,%d) selected %q, want %q", ref.Range.StartByte, ref.Range.EndByte, got, want)
+							}
 						}
 					}
 				}
