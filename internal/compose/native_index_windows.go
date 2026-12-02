@@ -33,6 +33,18 @@ const (
 var errWindowsSnapshotChanged = errors.New("Windows index snapshot changed during reconciliation")
 
 func windowsCaptureChanged(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !windowsCaptureChanged(cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return windowsCaptureChanged(cause)
+	}
 	return err == errWindowsSnapshotChanged || err == inventory.ErrWalkChanged || err == inventory.ErrCaptureChanged
 }
 
@@ -67,7 +79,7 @@ func RunWindowsIndex(ctx context.Context, installation, selected, worktree, prof
 	}
 }
 
-func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile string, cpus int, full, watch bool) (_ NativeIndexProgress, _ time.Duration, _ bool, resultErr error) {
+func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile string, cpus int, full, watch bool) (_ NativeIndexProgress, _ time.Duration, wasDeferred bool, resultErr error) {
 	started := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, started.Add(windowsIndexMaxDuration))
 	defer cancel()
@@ -81,6 +93,9 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		if typed != nil {
 			resultErr = errors.Join(resultErr, typed.proof.Close())
+		}
+		if resultErr != nil {
+			wasDeferred = false
 		}
 	}()
 	result, err := sqlite.RunWindowsIndexMutation(ctx, installation, worktree, profile, func(scope sqlite.WindowsIndexScope) (sqlite.WindowsIndexPlan[NativeIndexProgress], error) {
@@ -121,8 +136,17 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		if watch && c.scope.Binding.AddonProfile != nil && windowsCaptureChanged(err) {
 			frozen, err = c.capture(indexCtx)
 		}
+		deferPreflightDrift := func(err error) error {
+			if watch && windowsCaptureChanged(err) {
+				if checkErr := c.scope.Check(indexCtx); checkErr != nil {
+					return errors.Join(err, checkErr)
+				}
+				deferred = true
+			}
+			return err
+		}
 		if err != nil {
-			return plan, err
+			return plan, deferPreflightDrift(err)
 		}
 		var facts windowsFactStage
 		var generation string
@@ -145,12 +169,8 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		if binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available" {
 			typed, err = c.analyzeTypedGo(indexCtx, frozen, effective.Core.MaxWorktreeCacheBytes)
-			if watch && windowsCaptureChanged(err) {
-				deferred = true
-				return plan, errWindowsSnapshotChanged
-			}
 			if err != nil {
-				return plan, err
+				return plan, deferPreflightDrift(err)
 			}
 		}
 		reuseGoSyntaxWatch := watch && binding.Profile != nil && binding.Profile.AnalysisMode == "syntax"
@@ -175,17 +195,21 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		plan.CacheLimit = effective.Core.MaxWorktreeCacheBytes
 		plan.Publish = func(store *index.Store, writer *runtime.Writer, job string) (NativeIndexProgress, error) {
-			return c.publish(indexCtx, store, writer, job, frozen, full, generation, facts, typed)
+			var deferWatch *bool
+			if watch {
+				deferWatch = &deferred
+			}
+			return c.publish(indexCtx, store, writer, job, frozen, full, generation, facts, typed, c.revalidate, deferWatch)
 		}
 		return plan, nil
 	})
-	if deferred && err == errWindowsSnapshotChanged {
+	if deferred && windowsCaptureChanged(err) && ctx.Err() == nil {
 		return NativeIndexProgress{}, poll, true, nil
 	}
 	if err != nil {
 		err = errors.Join(err, ctx.Err())
 	}
-	return result, poll, deferred, err
+	return result, poll, deferred && err == nil, err
 }
 
 // Hold the normal writer authority during the speculative lookup. A missing
@@ -459,11 +483,16 @@ func (c windowsIndexCapture) indexProgress(ctx context.Context, store *index.Sto
 }
 
 func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, writer *runtime.Writer, job string,
-	frozen *snapshot.Snapshot, full bool, generation string, facts windowsFactStage, typed *windowsTypedGo) (_ NativeIndexProgress, resultErr error) {
+	frozen *snapshot.Snapshot, full bool, generation string, facts windowsFactStage, typed *windowsTypedGo,
+	revalidate func(context.Context, *snapshot.Snapshot) error, deferWatch *bool) (_ NativeIndexProgress, resultErr error) {
 	b := c.scope.Binding
 	manifest := frozen.Manifest()
 	authorize := c.authorizeGeneration
-	if err := c.revalidate(ctx, frozen); err != nil {
+	if err := revalidate(ctx, frozen); err != nil {
+		if deferWatch != nil && windowsCaptureChanged(err) && ctx.Err() == nil {
+			*deferWatch = true
+			return NativeIndexProgress{}, nil
+		}
 		return NativeIndexProgress{}, err
 	}
 	progress, err := c.indexProgress(ctx, store, frozen, full)
@@ -498,8 +527,12 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 	if err != nil {
 		return NativeIndexProgress{}, err
 	}
+	var cancelledForDrift bool
 	defer func() {
 		resultErr = errors.Join(resultErr, store.ReleaseProviderStage(ctx, write, stream, authorize))
+		if cancelledForDrift && resultErr == nil {
+			*deferWatch = true
+		}
 	}()
 	done := model.ProviderDone{ProviderProtocol: 1, Type: "analyze_done", JobID: job, Status: "partial", InputDigest: manifest.SnapshotDigest}
 	var analyzed map[string]string
@@ -542,8 +575,13 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 		MaxFrameBytes: 16 << 20, AuthorizeGeneration: authorize}); err != nil {
 		return NativeIndexProgress{}, err
 	}
+	var lateDrift bool
 	err = store.PublishProvider(ctx, index.PublishProviderRequest{Capture: write, Stream: stream, AuthorizeGeneration: authorize,
-		Revalidate: c.revalidate, VerifyProvider: func(ctx context.Context, snap *snapshot.Snapshot, observed model.ProviderDone) error {
+		Revalidate: func(ctx context.Context, captured *snapshot.Snapshot) error {
+			err := revalidate(ctx, captured)
+			lateDrift = windowsCaptureChanged(err)
+			return err
+		}, VerifyProvider: func(ctx context.Context, snap *snapshot.Snapshot, observed model.ProviderDone) error {
 			if observed.InputDigest != manifest.SnapshotDigest || observed.JobID != job || observed.Sequence != done.Sequence ||
 				snap.Manifest().SnapshotDigest != manifest.SnapshotDigest {
 				return index.ErrCaptureMismatch
@@ -562,6 +600,15 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 			return c.scope.Check(ctx)
 		}, MaxFacts: 1000000, MaxFrameBytes: 16 << 20})
 	if err != nil {
+		if deferWatch != nil && lateDrift && windowsCaptureChanged(err) && ctx.Err() == nil {
+			// Staging changed the WAL image. Give the owner a terminal image
+			// to authenticate before the watcher retries.
+			if cancelErr := store.CancelBuildingGeneration(ctx, index.CancelBuildingRequest{Capture: write, Stream: stream, Authorize: authorize}); cancelErr != nil {
+				return NativeIndexProgress{}, errors.Join(err, cancelErr)
+			}
+			cancelledForDrift = true
+			return NativeIndexProgress{}, nil
+		}
 		return NativeIndexProgress{}, err
 	}
 	progress.GenerationID = generation
