@@ -145,12 +145,8 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 				view.Symbols = append(view.Symbols, symbol)
 			}
 			for _, relation := range relations {
-				raw, err := json.Marshal(relation)
-				if err != nil || r.File.Scanner.CheckContent(raw) != nil {
-					return ErrPublishIntegrity
-				}
-				if _, err := model.DecodeRelationFactJSON(raw, 16<<10); err != nil || !validRelationEvidence(relation) {
-					return ErrPublishIntegrity
+				if err := validateNeighborhoodRelation(relation, r.File.Scanner); err != nil {
+					return err
 				}
 				if err := checkRange(relation.SitePath, relation.Range); err != nil {
 					return err
@@ -181,9 +177,24 @@ func (s *Store) ReadNeighborhood(ctx context.Context, r NeighborhoodRequest) (Pu
 	return view, nil
 }
 
+func validateNeighborhoodRelation(relation model.RelationFact, scanner *policy.Scanner) error {
+	raw, err := json.Marshal(relation)
+	if err != nil || scanner != nil && scanner.CheckContent(raw) != nil {
+		return ErrPublishIntegrity
+	}
+	if _, err := model.DecodeRelationFactJSON(raw, 16<<10); err != nil || !validRelationEvidence(relation) {
+		return ErrPublishIntegrity
+	}
+	return nil
+}
+
 func authorizeNeighborhoodRelation(ctx context.Context, tx *sql.Tx, generation string, root model.SymbolFact,
 	relation model.RelationFact, authorizePath func(string) error) (bool, error) {
-	if root.Path == nil || relation.TargetSymbolID == nil {
+	if relation.TargetSymbolID == nil {
+		// Only a valid unresolved boundary can be omitted without authorization.
+		return false, validateNeighborhoodRelation(relation, nil)
+	}
+	if root.Path == nil {
 		return false, nil
 	}
 	otherID := relation.SourceSymbolID

@@ -301,6 +301,41 @@ func TestReadNeighborhoodAuthorizedRelationsOnlyPreservesReadChecks(t *testing.T
 	}
 }
 
+func TestReadNeighborhoodAuthorizedRelationsOnlyValidatesUnresolvedBoundary(t *testing.T) {
+	ctx, store, db, graph, _ := publishedGraphFixture(t, 1)
+	request := authorizedNeighborhoodFixtureRequest(graph, "outgoing")
+
+	legacy := request
+	legacy.AuthorizedRelationsOnly = false
+	if result, err := store.ReadNeighborhood(ctx, legacy); err != nil || len(result.Relations) != 1 ||
+		result.Relations[0].Kind != "UNRESOLVED_CALL" || result.Relations[0].TargetSymbolID != nil {
+		t.Fatalf("expected a published unresolved relation in the legacy view: %+v, %v", result, err)
+	}
+	if result, err := store.ReadNeighborhood(ctx, request); err != nil || len(result.Relations) != 0 || result.Limited {
+		t.Fatalf("legitimate unresolved relation changed the authorized edge result: %+v, %v", result, err)
+	}
+
+	// Keep the boundary columns accepted by SQLite, but make the fact claim a
+	// resolved kind after publication.
+	var trigger string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='relations_update_frozen'`).Scan(&trigger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TRIGGER relations_update_frozen`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE relations SET kind='CALLS_DIRECT' WHERE relation_id='relation-000'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := store.ReadNeighborhood(ctx, request); !errors.Is(err, ErrPublishIntegrity) ||
+		len(result.Relations) != 0 || len(result.Symbols) != 0 || len(result.Files) != 0 {
+		t.Fatalf("corrupt resolved kind with no target did not fail integrity: %+v, %v", result, err)
+	}
+}
+
 func authorizedNeighborhoodFixtureRequest(graph PublishedGraphRequest, direction string) NeighborhoodRequest {
 	return NeighborhoodRequest{File: PublishedFileRequest{ProfileID: graph.Member.ProfileID, GenerationID: graph.Member.GenerationID,
 		AuthorizeGeneration: graph.AuthorizeGeneration, AuthorizePath: graph.AuthorizePath, Scanner: graph.Scanner,
