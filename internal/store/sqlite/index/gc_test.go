@@ -150,6 +150,67 @@ func gcData(t *testing.T, db *sql.DB, addonTables ...string) [32]byte {
 	return sha256.Sum256(raw)
 }
 
+func TestPurgeDerivedIndexAcrossGenerationPages(t *testing.T) {
+	ctx, _, db, request, _ := gcStoreFixture(t, false)
+	store, err := Open(ctx, db, db, fixtureWorktree, fixtureLease(ports.ExclusiveLease))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 127; i++ {
+		state := "FAILED"
+		if i == 126 {
+			state = "BUILDING"
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO generations(generation_id,profile_id,state,owner_job_id,policy_digest,policy_epoch,provider_fingerprint,created_at)
+			SELECT ?,profile_id,?,owner_job_id,policy_digest,policy_epoch,provider_fingerprint,created_at FROM generations WHERE generation_id=?`,
+			fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", i), state, fixtureGeneration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checks := 0
+	revokeAt := 0
+	authorize := func(_ context.Context, worktree string) error {
+		checks++
+		if worktree != fixtureWorktree || checks == revokeAt {
+			return errFixtureLease
+		}
+		return nil
+	}
+	before := gcData(t, db)
+	if err := store.PurgeDerivedIndex(ctx, request.JobID, request.Writer, authorize); !errors.Is(err, ErrGenerationConflict) {
+		t.Fatalf("late BUILDING generation: %v", err)
+	}
+	if before != gcData(t, db) {
+		t.Fatal("BUILDING refusal left partial changes")
+	}
+	// All prior generations have the same order on retry. Revoke authority at
+	// the next check, after the first page's work and into the final page.
+	revokeAt, checks = checks+1, 0
+	if _, err := db.ExecContext(ctx, `UPDATE generations SET state='FAILED' WHERE generation_id=?`,
+		fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", 126)); err != nil {
+		t.Fatal(err)
+	}
+	before = gcData(t, db)
+	if err := store.PurgeDerivedIndex(ctx, request.JobID, request.Writer, authorize); !errors.Is(err, errFixtureLease) {
+		t.Fatalf("late authority revocation: %v", err)
+	}
+	if before != gcData(t, db) {
+		t.Fatal("authority revocation left partial changes")
+	}
+	revokeAt = 0
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := store.PurgeDerivedIndex(ctx, request.JobID, request.Writer, authorize); err != nil {
+			t.Fatalf("purge attempt %d: %v", attempt, err)
+		}
+		for _, table := range []string{"generations", "active_generations", "files", "content_blobs", "search_fts"} {
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("purge attempt %d left %d rows in %s: %v", attempt, count, table, err)
+			}
+		}
+	}
+}
+
 func TestGCReadOnlyReportExactRowsSharedBlobAndActiveProtection(t *testing.T) {
 	ctx, store, db, r, stage := gcStoreFixture(t, false)
 	before := gcData(t, db)
