@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { selectionLocator } from '../../../web/explorer/src/shell/context_locator.ts';
-import { gradeSource, gradeRaceIDs, gradeRestriction, targetsSelection, assertsDeletion } from './watch_oracle.browser.mjs';
+import { gradeSource, gradeRaceIDs, gradeRestriction, gradeRestrictedReset, targetsSelection, assertsDeletion } from './watch_oracle.browser.mjs';
 
 const member = { worktree_id: 'tree', profile_id: 'profile', generation_id: 'new' };
 const ref = { ...member, path: 'file.ts', content_hash: 'a'.repeat(64), range: { start_byte: 1, end_byte: 9 } };
@@ -69,4 +69,22 @@ test('context packs restrict the selected symbol ref in its pinned member or the
   }
   const file = { ...member, kind: 'file', path: ref.path, content_hash: ref.content_hash };
   assert.equal(targetsSelection(target, route, selectionLocator(file, scope, ref)), true);
+});
+
+test('terminal uncertainty is observed after receipt of the matching browser denial', async () => {
+  const hit = { status: 403, route: graph, request: { ...query, symbol_query: target.label } };
+  const delivered = [];
+  const gate = Promise.withResolvers();
+  const events = [];
+  const result = gradeRestrictedReset(target, delivered, async () => {
+    await gate.promise;
+    delivered.push(hit);
+    events.push('denial');
+  }, async () => events.push('terminal'));
+  assert.deepEqual(events, []);
+  gate.resolve();
+  await result;
+  assert.deepEqual(events, ['denial', 'terminal']);
+  await assert.rejects(gradeRestrictedReset(target, [], async () => {}, async () => events.push('unexpected')), /scoped browser/);
+  assert.deepEqual(events, ['denial', 'terminal']);
 });

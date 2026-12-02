@@ -54,6 +54,14 @@ export function gradeRestriction(target, attempts) {
   return count;
 }
 
+export async function gradeRestrictedReset(target, attempts, waitForReceipt, observeReset) {
+  const relevant = a => a.status === 403 && targetsSelection(target, a.route, a.request);
+  if (!attempts.some(relevant)) await waitForReceipt();
+  const count = gradeRestriction(target, [...attempts]);
+  await observeReset();
+  return count;
+}
+
 const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|\b(?:deleted|removed)\b/i;
 export function assertsDeletion(message) {
   return message.split(/[.!?;\n]+|\bbut\b| nhưng /i).some(clause => deletedText.test(clause) &&
@@ -315,15 +323,23 @@ async function run() {
             data: { source_ref: target.source_refs[0] },
           });
           assert.equal(denied.status(), 403, 'fixture refusal preflight');
+          const expected = { member: scope.members[0], digest: scope.vector_digest, id: target.ref.symbol_id,
+            label: target.label, path: file.path, range: target.source_refs[0].range, hash: target.source_refs[0].content_hash };
+          stage.restriction = { preflightStatus: denied.status(), generation: msg.generation, route: '/source/read',
+            terminalObservedAfterDenial: false };
           try {
-            await checkClosed('uncertain');
+            stage.restriction.targetLookups = await gradeRestrictedReset(expected, appLookups, async () => {
+              await page.waitForResponse(r => r.status() === 403 && injected.has(r.request()) &&
+                targetsSelection(expected, new URL(r.url()).pathname, r.request().postDataJSON()), { timeout: 4000 })
+                .catch(() => null);
+            }, async () => {
+              await checkClosed('uncertain');
+              stage.restriction.terminalObservedAfterDenial = true;
+            });
           } finally {
-            stage.restriction = { preflightStatus: denied.status(), generation: msg.generation,
-              route: '/source/read', interceptedApp403: appLookups.length, appLookups: [...appLookups] };
+            Object.assign(stage.restriction, { interceptedApp403: appLookups.length, appLookups: [...appLookups] });
+            stage.notices ??= await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts();
           }
-          stage.restriction.targetLookups = gradeRestriction({ member: scope.members[0], digest: scope.vector_digest,
-            id: target.ref.symbol_id, label: target.label, path: file.path, range: target.source_refs[0].range,
-            hash: target.source_refs[0].content_hash }, appLookups);
           armed = null;
           await openFile(file.path);
           const [freshRequest] = await Promise.all([
