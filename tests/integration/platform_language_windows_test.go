@@ -44,10 +44,12 @@ func testPackagedWindowsTypeScript(t *testing.T, ctx context.Context, bin, insta
 	base := windowsLanguageSource{"base.ts", "BaseTS", "export function BaseTS() { return 12; }\n"}
 	canary := filepath.Join(target, "repo-executed")
 	initial := map[string]string{
-		".gitignore":     "node_modules/\ndist/\n",
-		"tsconfig.json":  `{"compilerOptions":{"strict":true,"target":"es2022","lib":["es2022"],"types":[],"allowJs":true,"checkJs":true},"include":["*.ts","*.js"]}`,
-		base.path:        base.body,
-		"side-effect.js": "require('node:fs').writeFileSync(" + fmt.Sprintf("%q", canary) + ", 'canary');\r\n",
+		".gitignore":         "node_modules/\ndist/\n",
+		"tsconfig.json":      `{"extends":["./tsconfig.base","./tsconfig.js.json"],"include":["*.ts","*.js"]}`,
+		"tsconfig.base.json": `{"compilerOptions":{"strict":true,"target":"es2022","lib":["es2022"],"types":[]}}`,
+		"tsconfig.js.json":   `{"compilerOptions":{"allowJs":true,"checkJs":true}}`,
+		base.path:            base.body,
+		"side-effect.js":     "require('node:fs').writeFileSync(" + fmt.Sprintf("%q", canary) + ", 'canary');\r\n",
 	}
 	version := func(letter string) []windowsLanguageSource {
 		const ts, js = "WatchedType", "WatchedScript"
