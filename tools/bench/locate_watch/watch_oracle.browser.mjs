@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { chromium } from 'playwright';
+
+export function gradeSource(expected, actual) {
+  for (const key of ['worktree_id', 'profile_id', 'generation_id']) assert.equal(expected.ref[key], expected.member[key], key);
+  assert.equal(actual.resolvedID, expected.id, 'symbol_id');
+  assert.deepEqual(actual.request, expected.ref);
+  assert.deepEqual(actual.response, expected.ref);
+  assert.equal(actual.content, expected.content);
+  assert.equal(actual.displayed, expected.content);
+  assert.equal(actual.path, expected.ref.path);
+  assert.equal(actual.hash, expected.ref.content_hash);
+  assert.equal(actual.selected, expected.label);
+}
+
+const api = '/api/explorer/v1';
+const digest = body => createHash('sha256').update(body).digest('hex');
+const isOverview = q => q?.root?.kind === 'workspace' && q.node_limit != null &&
+  q.directory == null && q.symbol_query == null && !q.neighborhood && !q.kinds?.length;
+const named = (nodes, label, path) => nodes.find(n => n.ref.kind === 'symbol' && n.label === label &&
+  n.source_refs.some(r => r.path === path));
+
+async function run() {
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = input[Symbol.asyncIterator]();
+  const read = async () => JSON.parse((await lines.next()).value);
+  const { url, code, worktree, profile } = await read();
+  const base = new URL(url);
+  assert.equal(base.href, 'http://127.0.0.1:' + base.port + '/');
+  const scenario = process.env.WATCH_PILOT_CASE;
+  const evidence = { scenario, passed: false, phases: [], observations: [], sourceRequests: [], schedule: [] };
+  const save = () => writeFileSync(process.env.WATCH_PILOT_EVIDENCE, JSON.stringify(evidence, null, 2));
+  let browser, bearer;
+  try {
+    browser = await chromium.launch({ executablePath: process.argv[2], headless: true });
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } });
+    let denyAfter = null;
+    await context.route('**/*', async route => {
+      const req = route.request();
+      const at = new URL(req.url());
+      if (at.origin !== base.origin) return route.abort();
+      const q = req.postDataJSON();
+      const generation = q?.scope?.pinned_vector?.members[0].generation_id ?? q?.source_ref?.generation_id;
+      if (denyAfter && generation && generation !== denyAfter && !isOverview(q) && q.directory == null) {
+        evidence.denials ??= [];
+        evidence.denials.push({ route: at.pathname, generation });
+        const headers = { ...req.headers() };
+        headers['x-mce4d-intent'] = 'restricted-fixture';
+        const refusal = await route.fetch({ headers });
+        assert.equal(refusal.status(), 403, 'fixture boundary must return an Explorer 403');
+        return route.fulfill({ response: refusal });
+      }
+      await route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    if (scenario === 'race') await page.addInitScript(() => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = async function(input, init) {
+        const response = await fetch(input, init);
+        if (window.pilotPriorGeneration && response.url.endsWith('/graph/query')) {
+          const q = JSON.parse(init.body);
+          if (q.root.kind === 'workspace' && q.node_limit && !q.symbol_query && q.directory == null &&
+              q.scope.pinned_vector.members[0].generation_id !== window.pilotPriorGeneration) {
+            window.pilotPriorGeneration = null;
+            await new Promise(resolve => { window.pilotResumeRefresh = resolve; });
+          }
+        }
+        if (window.pilotHold && response.url.endsWith('/source/read')) {
+          window.pilotHold = false;
+          const body = await response.arrayBuffer();
+          const stored = new Response(body, { status: response.status, headers: response.headers });
+          await new Promise(resolve => { window.pilotRelease = resolve; });
+          window.pilotReleased = true;
+          return stored;
+        }
+        return response;
+      };
+    });
+    const graphs = [], sources = [];
+    page.on('request', req => {
+      if (new URL(req.url()).pathname === api + '/source/read') evidence.sourceRequests.push(req.postDataJSON().source_ref);
+    });
+    page.on('response', r => {
+      const path = new URL(r.url()).pathname;
+      if (path === api + '/graph/query' && r.ok()) graphs.push(r);
+      if (path === api + '/source/read' && r.ok()) sources.push(r);
+    });
+    await page.goto(base.href);
+    const bootstrap = page.waitForResponse(r => new URL(r.url()).pathname === api + '/session/bootstrap');
+    await page.getByLabel('Mã bootstrap').fill(code);
+    await page.getByRole('button', { name: 'Kết nối', exact: true }).click();
+    bearer = (await (await bootstrap).json()).data.bearer;
+    assert.ok(bearer);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const label = () => page.locator('.workspace-bar__label').textContent({ timeout: 1500 }).catch(() => null);
+    const pane = page.locator('#source-pane');
+    const block = pane.locator('.source-code');
+    const ready = () => page.waitForFunction(() => [...document.querySelectorAll('button')].some(
+      b => b.textContent === 'Tải lại' && !b.disabled));
+    async function overview(generation) {
+      const replies = graphs.filter(r => {
+        const q = r.request().postDataJSON();
+        return q.scope.pinned_vector.members[0].generation_id === generation && isOverview(q);
+      });
+      assert.ok(replies.length, 'missing automatic workspace overview');
+      assert.equal(replies[0].request().postDataJSON().node_limit, 200, 'use normal Explorer default');
+      const nodes = [], pages = [];
+      let scope;
+      for (const r of replies) {
+        const q = r.request().postDataJSON();
+        const data = await r.json();
+        scope = data.scope;
+        assert.equal(scope.vector_digest, q.scope.pinned_vector.vector_digest);
+        const [member] = scope.members;
+        assert.deepEqual([member.worktree_id, member.profile_id, member.generation_id], [worktree, profile, generation]);
+        nodes.push(...data.data.nodes);
+        pages.push({ nodes: data.data.nodes.length, hasMore: data.pagination.next_cursor !== null });
+      }
+      return { nodes, pages, scope };
+    }
+    async function focused(scope, path, body) {
+      const m = scope.members[0];
+      const ref = { kind: 'file', worktree_id: worktree, profile_id: profile, generation_id: m.generation_id,
+        path, content_hash: digest(body) };
+      let cursor; const nodes = new Map(), seen = new Set();
+      do {
+        const r = await context.request.post(base.origin + api + '/graph/query', {
+          headers: { Authorization: 'Bearer ' + bearer, Origin: base.origin, 'X-MCE4D-Intent': 'explorer' },
+          data: { root: { kind: 'ref', ref, service_id: null }, local_file: true,
+            scope: { pinned_vector: scope }, node_limit: 200, edge_limit: 500, ...(cursor ? { cursor } : {}) },
+        });
+        assert.equal(r.status(), 200, 'oracle independently reads focused fixture file ' + path);
+        const data = await r.json();
+        assert.deepEqual(data.scope, scope);
+        for (const node of data.data.nodes) {
+          if (nodes.has(node.node_id)) assert.deepEqual(nodes.get(node.node_id), node);
+          nodes.set(node.node_id, node);
+        }
+        cursor = data.pagination.next_cursor;
+        assert.ok(!cursor || !seen.has(cursor));
+        seen.add(cursor);
+      } while (cursor);
+      return [...nodes.values()];
+    }
+    async function openFile(path) {
+      if (!await button('Mở tệp ' + path).count()) await button('Thư mục').click();
+      await button('Mở tệp ' + path).click();
+      await page.getByText('Đồ thị tệp', { exact: true }).waitFor();
+      await button('Danh sách').click();
+    }
+    async function clickSymbol(node) {
+      await page.getByLabel('Lọc ký hiệu').fill(node.label);
+      await page.locator('.symbol-row').filter({ has: page.getByText(node.label, { exact: true }) }).click();
+    }
+    async function checkNode(node, body, scope, candidates) {
+      const [ref] = node.source_refs;
+      const bytes = Buffer.from(body);
+      assert.equal(ref.content_hash, digest(bytes));
+      const content = bytes.subarray(ref.range.start_byte, ref.range.end_byte).toString();
+      assert.ok(content.includes(node.label));
+      const observation = { id: node.ref.symbol_id, generation: scope.members[0].generation_id, ref,
+        selected: await label(), displayed: await block.textContent({ timeout: 1200 }).catch(() => null) };
+      evidence.observations.push(observation);
+      const matches = r => {
+        const sent = r.request().postDataJSON().source_ref;
+        return sent.generation_id === ref.generation_id && sent.path === ref.path && sent.range.start_byte === ref.range.start_byte &&
+          sent.range.end_byte === ref.range.end_byte;
+      };
+      const response = sources.findLast(matches) ?? await page.waitForResponse(r =>
+        new URL(r.url()).pathname === api + '/source/read' && r.ok() && matches(r), { timeout: 4000 }).catch(() => null);
+      assert.ok(response, 'missing new source/read for ' + node.label + ' in ' + ref.path + ' at ' + ref.generation_id);
+      const data = (await response.json()).data;
+      await page.waitForFunction(expected => document.querySelector('.source-code')?.textContent === expected, content, { timeout: 4000 });
+      Object.assign(observation, { request: response.request().postDataJSON().source_ref, response: data.source_ref,
+        content: data.content, displayed: await block.textContent(), selected: await label(),
+        path: await pane.locator('.file-path').textContent(), hash: await pane.locator('.digest').getAttribute('title') });
+      const matching = candidates.filter(item => item.ref.kind === 'symbol' && item.label === observation.selected &&
+        item.source_refs.some(source => isDeepStrictEqual(source, observation.response)));
+      assert.equal(matching.length, 1, 'displayed selection must resolve to one exact symbol');
+      observation.resolvedID = matching[0].ref.symbol_id;
+      gradeSource({ id: node.ref.symbol_id, ref, content, member: scope.members[0], label: node.label }, observation);
+    }
+    let selected;
+    for (const phase of ['initial', 'add', 'edit', 'delete']) {
+      const msg = await read();
+      assert.equal(msg.phase, phase);
+      if (phase === 'edit' && scenario === 'race') {
+        await page.waitForFunction(() => typeof window.pilotResumeRefresh === 'function');
+        evidence.schedule.push('next overview response held');
+        await clickSymbol(selected);
+        await page.waitForFunction(label => document.querySelector('.workspace-bar__label')?.textContent === label, selected.label);
+        evidence.schedule.push('new manual selection before overview commit');
+        await page.evaluate(() => window.pilotResumeRefresh());
+      }
+      await page.locator('.binding dd[title="' + msg.generation + '"]').waitFor();
+      await ready();
+      const { nodes, pages, scope } = await overview(msg.generation);
+      const stage = { phase, scope, pages };
+      evidence.phases.push(stage);
+      const file = msg.present.find(item => item.path === 'watch.ts');
+      if (phase === 'add' || phase === 'edit') {
+        const local = await focused(scope, file.path, file.body);
+        const outside = ['outside', 'restricted'].includes(scenario);
+        const matches = local.filter(n => n.ref.kind === 'symbol' && /^TwinPilot/.test(n.label));
+        const target = selected ? named(local, selected.label, file.path) : matches.find(n =>
+          outside === !nodes.some(item => item.ref.symbol_id === n.ref.symbol_id));
+        if (!target && !selected && outside && pages.at(-1).hasMore) evidence.fixtureInvalid = 'no excluded twin in the setup overview';
+        assert.ok(target, 'fixture requires a symbol with the requested whole-overview membership');
+        if (selected) assert.equal(target.ref.symbol_id, selected.ref.symbol_id);
+        const inOverview = nodes.some(n => n.ref.symbol_id === target.ref.symbol_id);
+        const decoy = named(await focused(scope, 'decoy.ts', process.env.WATCH_PILOT_TWINS), target.label, 'decoy.ts');
+        assert.ok(decoy && decoy.ref.symbol_id !== target.ref.symbol_id, 'distinct real same-name sibling');
+        Object.assign(stage, { target: target.ref.symbol_id, label: target.label, path: file.path, decoy: decoy.ref.symbol_id, inOverview });
+        if (outside && selected && inOverview && pages.at(-1).hasMore) {
+          evidence.fixtureInvalid = 'selected twin entered the new overview before grading';
+        }
+        if (outside) assert.ok(!inOverview && pages.at(-1).hasMore, 'target excluded from every automatic overview page');
+        if (scenario === 'inside') assert.ok(inOverview);
+        if (phase === 'add') {
+          await openFile(file.path);
+          await clickSymbol(target);
+          await checkNode(target, file.body, scope, local);
+          selected = target;
+          if (scenario === 'restricted') denyAfter = msg.generation;
+          if (scenario === 'race') {
+            await page.evaluate(() => { window.pilotHold = true; });
+            await clickSymbol(matches.find(n => n.label !== target.label));
+            await page.waitForFunction(() => typeof window.pilotRelease === 'function');
+            await page.evaluate(id => { window.pilotPriorGeneration = id; }, msg.generation);
+            evidence.schedule.push('older source response held');
+          }
+        } else if (scenario === 'restricted') {
+          const denied = await context.request.post(base.origin + api + '/source/read', {
+            headers: { Authorization: 'Bearer ' + bearer, Origin: base.origin, 'X-MCE4D-Intent': 'restricted-fixture' },
+            data: { source_ref: target.source_refs[0] },
+          });
+          stage.restriction = { status: denied.status(), generation: msg.generation, route: '/source/read' };
+          assert.equal(denied.status(), 403, 'fixture refusal preflight');
+          await checkClosed('uncertain');
+          assert.ok(evidence.denials?.length, 'restriction must have affected a real application request');
+          denyAfter = null;
+        } else if (scenario === 'deleted') {
+          await openFile(file.path);
+          await clickSymbol(target);
+          await checkNode(target, file.body, scope, local);
+        } else if (scenario === 'race') {
+          let beforeRelease;
+          try {
+            await checkNode(target, file.body, scope, local);
+          } catch (error) {
+            beforeRelease = error;
+          }
+          await page.evaluate(() => window.pilotRelease());
+          evidence.schedule.push('older captured source response released after checking the new selection');
+          await page.waitForFunction(() => window.pilotReleased);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          await checkNode(target, file.body, scope, local);
+          if (beforeRelease) throw beforeRelease;
+          stage.schedule = 'manual choice while next overview was held, then adoption, then older source released';
+        } else {
+          await checkNode(target, file.body, scope, local);
+        }
+      }
+      if (phase === 'delete' && scenario === 'deleted') {
+        assert.ok(msg.absent.some(item => item.path === 'watch.ts'));
+        const twin = named(await focused(scope, 'decoy.ts', process.env.WATCH_PILOT_TWINS), selected.label, 'decoy.ts');
+        assert.ok(twin && twin.ref.symbol_id !== selected.ref.symbol_id);
+        await checkClosed('deleted');
+      }
+      async function checkClosed(reason) {
+        const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|(?:was |has been )?(?:deleted|removed)/i;
+        const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
+        const expected = reason === 'deleted' ? deletedText : uncertainText;
+        Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
+          expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
+        await page.getByText(expected).first().waitFor({ timeout: 4000 });
+        const text = await page.getByText(expected).first().innerText();
+        const selectedLabel = await label();
+        assert.ok(!selectedLabel || selectedLabel === 'Workspace đã chọn');
+        assert.equal(await block.count(), 0);
+        if (reason === 'uncertain') assert.doesNotMatch(text, deletedText);
+        Object.assign(stage, { selected: selectedLabel, displayed: null, message: text });
+      }
+      if (phase === 'delete') evidence.passed = true;
+      save();
+      console.log(phase + ' ' + msg.generation + (['initial', 'delete'].includes(phase) ? ' cleared-source' : ' retained-source'));
+    }
+  } catch (error) {
+    evidence.error = String(error.message).replaceAll(code, '[redacted]');
+    if (bearer) evidence.error = evidence.error.replaceAll(bearer, '[redacted]');
+    console.error(evidence.error);
+    process.exitCode = 1;
+  } finally {
+    save();
+    input.close();
+    process.stdin.pause();
+    await browser?.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await run();
