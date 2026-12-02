@@ -62,11 +62,12 @@ export async function gradeRestrictedReset(target, attempts, waitForReceipt, obs
   return count;
 }
 
-const deletedText = /(?:đã |bị )(?:bị )?x[oó]a|không còn (?:tồn tại|trong (?:chỉ mục|snapshot))|\b(?:deleted|removed)\b/i;
-export function assertsDeletion(message) {
-  const qualified = /\b(?:whether|if|may|might|could|possibly|perhaps|probably|maybe|likely|never|not|cannot|unable|uncertain|unverified)\b|n['’]t\b|có thể|có lẽ|dường như|chưa|liệu |hay (?:chưa|không)|không (?!còn (?:tồn tại|trong ))/i;
-  return message.split(/(?<=[.!?;])|\n|\bbut\b| nhưng /i).some(clause =>
-    deletedText.test(clause) && !qualified.test(clause) && !clause.trimEnd().endsWith('?'));
+const englishDeletion = /(?:(?:the|this|your) )?(?:selected )?symbol (?:was |is |has been )?(?:deleted|removed)(?: from (?:the |this )(?:index|snapshot))?/;
+const vietnameseDeletion = /ký hiệu(?: này| đã chọn| đang chọn| được chọn)? (?:(?:đã (?:bị |được )?|bị )xóa(?: khỏi (?:chỉ mục|snapshot))?|không còn (?:tồn tại|trong (?:chỉ mục|snapshot)))/;
+const selectionDeleted = new RegExp('(?:^|[.!;])\\s*(?:' + englishDeletion.source + '|' + vietnameseDeletion.source + ')\\s*(?=$|[.!;])', 'i');
+const paneDeleted = /^\s*(?:deleted|removed|đã (?:bị |được )?xóa)\s*[.!]?\s*$/i;
+export function assertsDeletion(message, inSourcePane = false) {
+  return selectionDeleted.test(message) || (inSourcePane && paneDeleted.test(message));
 }
 
 const api = '/api/explorer/v1';
@@ -400,17 +401,18 @@ async function run() {
       }
       async function checkClosed(reason) {
         const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
-        const expected = reason === 'deleted' ? deletedText : uncertainText;
         const notices = page.locator('[role=alert]:visible, [role=status]:visible, .notice:visible, #source-pane .empty:visible');
-        const matched = notices.filter({ hasText: expected });
+        const deleted = notices.filter({ hasText: selectionDeleted }).or(
+          notices.and(pane.locator('*')).filter({ hasText: paneDeleted }));
+        const uncertain = notices.filter({ hasText: uncertainText });
+        const matched = reason === 'deleted' ? deleted : uncertain;
         try {
           await matched.first().waitFor({ timeout: 4000 });
         } finally {
           Object.assign(stage, { selected: await label(), displayed: await block.textContent({ timeout: 250 }).catch(() => null),
             expectedState: reason, notices: await page.locator('[role=alert], [role=status], .notice, #source-pane .empty').allInnerTexts() });
         }
-        const text = (await matched.allInnerTexts()).find(value => reason === 'uncertain' || assertsDeletion(value));
-        assert.ok(text, 'expected a conclusive notice for the observed state');
+        const text = await matched.first().innerText();
         const selectedLabel = await label();
         assert.equal(selectedLabel, 'Workspace đã chọn');
         for (const id of [scope.members[0].generation_id, worktree, profile]) {
@@ -418,12 +420,7 @@ async function run() {
         }
         assert.equal(await pane.count(), 1);
         assert.equal(await pane.locator('.source-code, .file-path, .digest').count(), 0, 'clear old source and metadata');
-        const opposite = reason === 'uncertain' ? deletedText : uncertainText;
-        const contradictory = await notices.filter({ hasText: opposite }).all();
-        for (const notice of contradictory) {
-          if (!await notice.isVisible()) continue;
-          assert.ok(reason === 'uncertain' && !assertsDeletion(await notice.innerText()), 'contradictory selection notice');
-        }
+        assert.equal(await (reason === 'uncertain' ? deleted : uncertain).count(), 0, 'contradictory selection notice');
         Object.assign(stage, { selected: selectedLabel, displayed: null, message: text });
       }
       if (phase === 'delete') evidence.passed = true;

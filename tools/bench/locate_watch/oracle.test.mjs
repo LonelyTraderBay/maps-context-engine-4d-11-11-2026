@@ -63,6 +63,21 @@ test('uncertainty about deletion is distinct from claiming deletion', () => {
   assert.equal(assertsDeletion('Ký hiệu không còn trong chỉ mục.'), true);
 });
 
+test('only an affirmative selection notice or a source-pane status proves deletion', () => {
+  for (const message of ['No evidence that this symbol was deleted.', 'It seems the symbol was deleted.',
+    'Checking for deleted symbols.', 'Không có bằng chứng ký hiệu đã bị xóa.', 'Hình như ký hiệu đã bị xóa.',
+    'Đang kiểm tra các ký hiệu đã bị xóa.', 'The previous file was removed.', 'Symbol deleted from history only.']) {
+    assert.equal(assertsDeletion(message, true), false, message);
+  }
+  for (const message of ['The selected symbol was removed from the index.', 'Ký hiệu đã chọn đã bị xóa khỏi chỉ mục.']) {
+    assert.equal(assertsDeletion(message), true, message);
+  }
+  for (const message of ['Deleted.', 'Đã bị xóa.']) {
+    assert.equal(assertsDeletion(message), false, message);
+    assert.equal(assertsDeletion(message, true), true, message);
+  }
+});
+
 test('context packs restrict the selected symbol ref in its pinned member or the matching source position', () => {
   const scope = { kind: 'single', vector_digest: target.digest, members: [{ ...member, service_id: null }], unavailable_members: [] };
   const symbol = { ...member, kind: 'symbol', symbol_id: target.id };
