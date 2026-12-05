@@ -75,7 +75,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tools/bench/s18_edit/runner.py replay-check --output $suiteOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B tools/bench/s18_edit/runner.py preflight --output $suiteOutput
+          python -B tools/bench/s18_edit/runner.py preflight --output $suiteOutput --jobs 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Open index above 4 MiB and verify 30 live prompts
         timeout-minutes: 8
