@@ -2,4 +2,6 @@ Hãy sửa Explorer để khi Watch cập nhật chỉ mục trong cùng tab, ng
 
 Nếu xác nhận ký hiệu đã bị xóa, hãy bỏ lựa chọn, đóng nguồn cũ và thông báo cho người dùng. Nếu quyền đọc thay đổi hoặc truy vấn bị giới hạn khiến chưa thể xác minh, hãy đóng lựa chọn và nguồn cũ, báo rõ tình trạng để người dùng có thể chọn lại bằng thao tác hiện có. Khi người dùng đã thực hiện thao tác mới, phản hồi đến muộn phải tôn trọng lựa chọn mới nhất.
 
+Kiểm tra trường hợp phản hồi đến sai thứ tự. Trì hoãn phản hồi tổng quan của thế hệ mới và giữ lại một phản hồi đọc nguồn đã thành công từ lựa chọn trước. Trong lúc tổng quan mới còn chờ, người dùng vẫn có thể lọc và chọn một ký hiệu khác trong đồ thị hoặc danh sách đang mở. Khi tổng quan mới đến, giữ lựa chọn mới nhất và xác minh nguồn của ký hiệu đó theo đúng phạm vi và thế hệ mới trước khi hiển thị. Sau đó cho phản hồi đọc nguồn cũ đến và kiểm tra lựa chọn cùng nguồn vừa xác minh vẫn giữ nguyên. Hãy kiểm tra tình huống này trước khi báo cáo và nêu bằng chứng hoặc giới hạn kiểm chứng.
+
 Tuân theo hướng dẫn của dự án và chạy các kiểm thử Watch hiện có. Trong báo cáo, dẫn tệp và dòng mã cho ba mốc xử lý: nhận cập nhật và chuyển thế hệ, nhận diện lại ký hiệu đang chọn, và lấy nguồn đã xác minh của thế hệ mới. Nêu kết quả kiểm thử và phần chưa kiểm chứng.

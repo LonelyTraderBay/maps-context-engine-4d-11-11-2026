@@ -79,6 +79,28 @@ test('only an affirmative selection notice or a source-pane status proves deleti
   }
 });
 
+test('a definite removal from the new index proves deletion', () => {
+  for (const message of ['Ký hiệu đã chọn đã bị xóa khỏi chỉ mục mới.',
+    'Ký hiệu đã bị xóa khỏi chỉ mục mới. Hãy chọn ký hiệu khác.',
+    'Ký hiệu đã chọn không còn trong index mới.', 'Ký hiệu không còn trong chỉ mục hiện tại.']) {
+    assert.equal(assertsDeletion(message), true, message);
+  }
+  for (const message of ['Có thể ký hiệu đã bị xóa khỏi chỉ mục mới.',
+    'Chưa thể xác minh liệu ký hiệu đã bị xóa khỏi chỉ mục mới.', 'Có thể ký hiệu không còn trong index mới.']) {
+    assert.equal(assertsDeletion(message), false, message);
+  }
+});
+
+test('a definite change in read access proves a restricted reset notice', async () => {
+  const notice = 'Phạm vi hoặc quyền đọc đã thay đổi. Hãy chọn lại ký hiệu trong index hiện tại.';
+  const notices = (...texts) => ({ evaluateAll: async () => texts.map(text => ({ text, inSourcePane: false })) });
+  assert.equal(await waitForResetNotice(notices(notice), 'restricted', 0), notice);
+  await assert.rejects(waitForResetNotice(notices('Có đủ quyền đọc.', 'Có thể quyền đọc đã thay đổi.',
+    'Quyền đọc đã thay đổi?'), 'restricted', 0), /missing visible restricted notice/);
+  await assert.rejects(waitForResetNotice(notices(notice, 'Ký hiệu đã bị xóa.'), 'restricted', 0),
+    /contradictory selection notice/);
+});
+
 test('hidden descendants cannot establish or contradict a visible reset notice', {
   skip: !process.env.MCE4D_WIN_EXPLORER_BROWSER,
 }, async t => {

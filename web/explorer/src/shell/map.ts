@@ -220,5 +220,6 @@ export async function loadDirectory(client: ExplorerClient, scope: ScopeVector, 
     throw new Error('Digest của trang thư mục không khớp.');
   }
   signal.throwIfAborted();
-  return { listing: page.data.directory, cursor: page.pagination.next_cursor };
+  return { listing: page.data.directory, cursor: page.pagination.next_cursor,
+    complete: page.pagination.enumeration_complete && !page.pagination.truncated };
 }

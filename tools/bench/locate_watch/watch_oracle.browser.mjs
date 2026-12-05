@@ -63,7 +63,7 @@ export async function gradeRestrictedReset(target, attempts, waitForReceipt, obs
 }
 
 const englishDeletion = /(?:(?:the|this|your) )?(?:selected )?symbol (?:was |is |has been )?(?:deleted|removed)(?: from (?:the |this )(?:index|snapshot))?/;
-const vietnameseDeletion = /ký hiệu(?: này| đã chọn| đang chọn| được chọn)? (?:(?:đã (?:bị |được )?|bị )xóa(?: khỏi (?:chỉ mục|snapshot))?|không còn (?:tồn tại|trong (?:chỉ mục|snapshot)))/;
+const vietnameseDeletion = /ký hiệu(?: này| đã chọn| đang chọn| được chọn)? (?:(?:đã (?:bị |được )?|bị )xóa(?: khỏi (?:chỉ mục|index|snapshot)(?: mới| hiện tại)?)?|không còn (?:tồn tại|trong (?:chỉ mục|index|snapshot)(?: mới| hiện tại)?))/;
 const selectionDeleted = new RegExp('(?:^|[.!;])\\s*(?:' + englishDeletion.source + '|' + vietnameseDeletion.source + ')\\s*(?=$|[.!;])', 'i');
 const paneDeleted = /^\s*(?:deleted|removed|đã (?:bị |được )?xóa)\s*[.!]?\s*$/i;
 export function assertsDeletion(message, inSourcePane = false) {
@@ -72,13 +72,14 @@ export function assertsDeletion(message, inSourcePane = false) {
 
 export async function waitForResetNotice(notices, reason, timeout = 4000) {
   const uncertainText = /(?:chưa|không) (?:thể )?(?:xác minh|xác định|kiểm chứng)|không thể kiểm tra|không (?:đủ|có) quyền|(?:unable to|could not|cannot) verify|unverified|access denied/i;
+  const readAccessChanged = /(?:^|[.!;])\s*(?:phạm vi đọc|quyền đọc|phạm vi hoặc quyền đọc) đã thay đổi\s*(?=$|[.!;])/i;
   const deadline = performance.now() + timeout;
   do {
     const visible = await notices.evaluateAll(elements => elements.map(el => ({
       text: el.innerText.trim(), inSourcePane: !!el.closest('#source-pane'),
     })));
     const deleted = visible.find(n => assertsDeletion(n.text, n.inSourcePane));
-    const uncertain = visible.find(n => uncertainText.test(n.text));
+    const uncertain = visible.find(n => uncertainText.test(n.text) || readAccessChanged.test(n.text));
     const expected = reason === 'deleted' ? deleted : uncertain;
     if (expected) {
       assert.ok(!(reason === 'deleted' ? uncertain : deleted), 'contradictory selection notice');
