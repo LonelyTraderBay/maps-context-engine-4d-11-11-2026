@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -86,6 +87,8 @@ func RunWindowsIndexMutation[T any](ctx context.Context, installation, worktree,
 			if err := pythonprovider.VerifyWindowsProfile(profile); err != nil {
 				return out, catalog.ErrUnsupportedProfile
 			}
+		case *model.DartProfile:
+			// The Dart addon proves its installed SDK and executable at launch.
 		default:
 			return out, catalog.ErrUnsupportedProfile
 		}
@@ -99,6 +102,9 @@ func RunWindowsIndexMutation[T any](ctx context.Context, installation, worktree,
 		defer func() { resultErr = errors.Join(resultErr, configRoot.Close()) }()
 		config := o.catalogControl
 		config.control = configRoot
+		if err := o.checkWindowsLegacyIndexOwner(ctx, binding, config); err != nil {
+			return out, err
+		}
 		readConfig := func(ctx context.Context, limit int) ([]byte, bool, error) {
 			return readWindowsScopeConfig(ctx, config, limit)
 		}
@@ -160,6 +166,38 @@ func RunWindowsIndexMutation[T any](ctx context.Context, installation, worktree,
 		}
 		return out, cache.Check(ctx)
 	})
+}
+
+// An explicit revision publication owns this worktree/profile pair while its
+// catalog, policy and store incarnations remain current. Other profiles and
+// restored incarnations retain the normal working-tree index.
+func (o windowsStoreMaintenance) checkWindowsLegacyIndexOwner(ctx context.Context, binding catalog.Binding, config windowsMaintenanceFiles) (resultErr error) {
+	scope := windowsRevisionScope{Files: o.files, Binding: binding}
+	profile, err := scope.profileFolder(ctx, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, profile.control.Close()) }()
+	head, digest, err := profile.readRevisionHead(ctx, binding.ProfileID)
+	if err != nil || digest == "" {
+		return err
+	}
+	ids, err := o.incarnations(ctx)
+	if err != nil {
+		return err
+	}
+	options, err := windowsRevisionConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	scope.IndexIncarnation, scope.ConfigDigest = ids[0], options.digest
+	if scope.matches(head) {
+		return ErrRevisionIndexActive
+	}
+	return nil
 }
 
 func (o windowsStoreMaintenance) readIndexBinding(ctx context.Context, profile string) (binding catalog.Binding, resultErr error) {

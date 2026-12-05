@@ -52,6 +52,8 @@ func SetWindowsCatalogProfile(ctx context.Context, installation, worktree string
 		if err := pythonprovider.VerifyWindowsProfile(profile); err != nil {
 			return model.ProfileAdminData{}, catalog.ErrUnsupportedProfile
 		}
+	case *model.DartProfile:
+		// The runtime and policy's executable pin are checked before analysis.
 	default:
 		return model.ProfileAdminData{}, catalog.ErrUnsupportedProfile
 	}

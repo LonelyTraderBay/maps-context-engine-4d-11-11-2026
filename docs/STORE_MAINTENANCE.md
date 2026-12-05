@@ -119,3 +119,57 @@ Step/Finish không nhận context; kiểm cancel giữa step không phải bảo
 [hướng dẫn Windows của state-profile](../tools/state_profile/README.md#windows-backup-and-recovery).
 S21 E829 ghi kết quả khôi phục sau khi dừng tiến trình trên NTFS. Lỗi do mất
 nguồn vật lý vẫn chưa được kiểm thử.
+
+## Kho văn bản theo commit trên Windows
+
+Đường `index --revision` nhận commit SHA-1 đầy đủ trong worktree đã đăng ký.
+Hướng dẫn cấu hình profile, môi trường và lệnh đọc ở phần
+[lập chỉ mục commit Windows](../tools/state_profile/README.md#windows-revision-indexing).
+Publication gồm manifest, SQLite niêm phong và bằng chứng xác minh từng
+block. Generation con có thể dùng nội dung và FTS từ generation tổ tiên.
+Cùng một worktree/profile có một writer. Reader tiếp tục thấy generation
+đã công bố trong lúc writer đang làm.
+
+1. Trước khi nâng cấp, giữ binary cũ và một scope rollback riêng có
+   generation đã xác minh. Chạy `store backup` cho worktree đích. Giữ bản
+   sao Git độc lập có đủ object của commit sẽ cần khôi phục. Backup chuẩn
+   mang SQLite index thông thường, records và manifest của worktree.
+2. Kiểm dung lượng của volume chứa kho, scratch và bản sao Git trước khi
+   bắt đầu. Thư mục scratch Git object tăng theo pack và được thu hồi sau
+   lượt chạy. Tính thêm dữ liệu nguồn, index dẫn xuất, WAL, bằng chứng xác
+   minh và các generation giữ lại.
+3. Khi dừng, đợi writer nhả lease rồi chạy lại đúng lệnh commit bằng bản
+   cài đặt đã tạo job hoặc bản mới có khả năng đọc định dạng của job.
+   Đối chiếu `job`, `enumerated` và `bytes` với log trước. Khi thiếu dung
+   lượng, giải phóng chỗ trên đúng volume hoặc tăng ngân sách của profile
+   trước khi chạy lại. Kiểm scope và trạng thái nếu thấy
+   `STORE_RECOVERY_REQUIRED`. Với `REVISION_DRAFT_SUPERSEDED`, chọn lại
+   generation đã từng active mà draft đang chờ, hoặc tạo scope mới cho
+   công việc đó.
+4. Nếu phải quay lại trong lúc chạy, dừng hoặc đợi writer. Lệnh restore
+   có thể trả `STORE_MAINTENANCE` khi writer còn giữ lease. Dùng
+   `store recover --target worktree --worktree-id <id> --report-only` để
+   đọc journal, rồi xác minh chỉ mục và records qua binary tương thích.
+5. Sau khi restore, dùng binary hiện tại và `index --revision <commit>`
+   để tái tạo cache theo commit. Restore đổi incarnation, các generation
+   và cursor của incarnation cũ hết hiệu lực đối với scope đã khôi phục.
+   Nếu cần dùng binary cũ, chuyển truy vấn sang scope rollback đã kiểm.
+   Bản XL04 từ chối head có `parent_binding` trong diễn tập. Tiếp tục
+   draft lô 256 bằng binary đã tạo job hoặc bản đã kiểm tương thích. Ca
+   diễn tập dùng cả binary XL04 và bản mới, có restore khi đã dừng và sau
+   khi công bố.
+
+Giữ các thư mục dẫn xuất theo lifecycle của owner. Một generation mới có
+thể tham chiếu SQLite của generation trước. Dùng job digest từ log index
+để yêu cầu báo cáo. Owner giữ các job cùng binding hiện hành và chỉ cho thu
+hồi job đã nghỉ theo catalog, policy epoch hoặc store incarnation.
+
+```powershell
+mce4d.exe store gc --worktree-id $worktree --profile-id $profile --revision-job $job --report-only
+mce4d.exe store gc --worktree-id $worktree --profile-id $profile --revision-job $job --apply --confirm
+```
+
+Báo cáo ghi `eligible` và `removed` cho job đã chọn. Áp dụng với scope đã
+đối chiếu và đủ lease bảo trì. Giữ log cùng manifest đã xác minh cho lần sau.
+Thay đổi repo nguồn hoặc records nằm ngoài thao tác dựng lại cache theo
+commit. [Bằng chứng XL10](superpowers/plans/2026-11-25-maps-index-repo-lon-100gb.md#xl10--bàn-giao-vận-hành-và-khả-năng-quay-lại).

@@ -100,10 +100,18 @@ function compilerHost(ts, compilerRoot, files) {
   const roots = new Map();
   const active = new Set();
   function relativeConfig(parent, value, reference) {
-    if (typeof value !== 'string' || !(value.startsWith('./') || value.startsWith('../')))
+    if (typeof value !== 'string') throw new UnsupportedConfig('TS_CONFIG_OUTSIDE_CAPTURE');
+    if (!reference) value = ts.normalizeSlashes(value);
+    if (!(value.startsWith('./') || value.startsWith('../')))
       throw new UnsupportedConfig('TS_CONFIG_OUTSIDE_CAPTURE');
-    const found = path.resolve(path.dirname(parent), value);
-    return reference && !found.endsWith('.json') ? path.join(found, 'tsconfig.json') : found;
+    const dir = path.dirname(parent);
+    if (reference) {
+      const found = path.resolve(dir, value);
+      return found.endsWith('.json') ? found : path.join(found, 'tsconfig.json');
+    }
+    const found = ts.getNormalizedAbsolutePath(value, dir);
+    // TypeScript checks the exact path first. Let inspect reject a non-JSON shadow.
+    return filesystem.fileExists(found) || found.endsWith('.json') ? found : found + '.json';
   }
   function inspect(name) {
     if (active.has(name)) throw new UnsupportedConfig('TS_CONFIG_CYCLE');
@@ -116,7 +124,10 @@ function compilerHost(ts, compilerRoot, files) {
     const config = result.config;
     if (Object.hasOwn(config.compilerOptions ?? {}, 'plugins') || config.typeAcquisition?.enable)
       throw new UnsupportedConfig('TS_CONFIG_PLUGINS_UNSUPPORTED');
-    if (config.extends !== undefined) inspect(relativeConfig(name, config.extends, false));
+    if (config.extends !== undefined) {
+      const bases = Array.isArray(config.extends) ? config.extends : [config.extends];
+      for (const base of bases) inspect(relativeConfig(name, base, false));
+    }
     if (config.references !== undefined && !Array.isArray(config.references))
       throw new UnsupportedConfig('TS_CONFIG_INVALID');
     for (const reference of config.references ?? []) inspect(relativeConfig(name, reference?.path, true));
@@ -293,6 +304,16 @@ function analyzeProject(ts, projectPath, program, capture, request, facts, allGa
     return targets.length === 1 ? targets[0] : null;
   }
   function targetOf(symbol) { return declarations.get(capturedDeclaration(symbol)) ?? null; }
+  function functionCallTarget(declaration) {
+    const captured = declarations.get(declaration);
+    if (!captured || declaration.body) return captured;
+    const members = checker.getSymbolAtLocation(declaration.name)?.declarations;
+    if (!members?.includes(declaration)) return null;
+    // Preserve exact declaration-file bindings used by captured project references.
+    if (members.length === 1 && declaration.getSourceFile().isDeclarationFile) return captured;
+    const implementations = members.filter(node => ts.isFunctionDeclaration(node) && node.body);
+    return implementations.length === 1 ? declarations.get(implementations[0]) : null;
+  }
   function edge(source, site, owner, target, kind, evidence, label = null) {
     const range = checks.get(source)(site);
     const relation = { relation_id: identity('tsrel', packageKey, owner.symbol_id, target?.symbol_id ?? '',
@@ -474,7 +495,7 @@ function analyzeProject(ts, projectPath, program, capture, request, facts, allGa
         ts.isVariableDeclaration(declaration.parent) && declaration.parent.initializer === declaration &&
         (declaration.parent.parent.flags & ts.NodeFlags.Const) !== 0 &&
         targetOf(checker.getSymbolAtLocation(site)) === declarations.get(declaration.parent);
-      const target = directFunction ? declarations.get(declaration) : directVariable ? declarations.get(declaration.parent) : null;
+      const target = directFunction ? functionCallTarget(declaration) : directVariable ? declarations.get(declaration.parent) : null;
       if (!(type.flags & ts.TypeFlags.Any) && target) {
         edge(source, site, enclosing(node), target, 'CALLS_DIRECT', 'type_resolved');
       } else {

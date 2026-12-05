@@ -179,6 +179,15 @@ export async function findFlowRoots(client: ExplorerClient, scope: ScopeVector, 
     limited: page.coverage.gaps.some(gap => gap.code.endsWith('_LIMIT')) };
 }
 
+export async function readExactSymbol(client: ExplorerClient, scope: ScopeVector, ref: SymbolRef,
+  serviceID: string | null, signal: AbortSignal): Promise<GraphNode | undefined> {
+  const { data } = await readBoundGraph(client, { root: { kind: 'ref', ref, service_id: serviceID }, depth: 0 }, scope, signal);
+  const [node] = data.nodes;
+  if (data.nodes.length === 1 && node?.ref.kind === 'symbol' && node.ref.symbol_id === ref.symbol_id &&
+      node.ref.worktree_id === ref.worktree_id && node.ref.profile_id === ref.profile_id &&
+      node.ref.generation_id === ref.generation_id) return node;
+}
+
 export async function loadNeighborhood(client: ExplorerClient, scope: ScopeVector, root: SymbolRef,
   direction: RelationDirection, filter: RelationFilter, depth: number, signal: AbortSignal): Promise<GraphSlice> {
   const page = await readBoundGraph(client, { root: { kind: 'ref', ref: root, service_id: null },
@@ -211,5 +220,6 @@ export async function loadDirectory(client: ExplorerClient, scope: ScopeVector, 
     throw new Error('Digest của trang thư mục không khớp.');
   }
   signal.throwIfAborted();
-  return { listing: page.data.directory, cursor: page.pagination.next_cursor };
+  return { listing: page.data.directory, cursor: page.pagination.next_cursor,
+    complete: page.pagination.enumeration_complete && !page.pagination.truncated };
 }

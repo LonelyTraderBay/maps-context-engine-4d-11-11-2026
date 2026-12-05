@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,8 +45,10 @@ type Dependencies struct {
 	CacheProfile        func(context.Context, string, string) (string, error)
 	RenderBenchmark     func(context.Context, []byte) ([]byte, error)
 	Index               RunIndex
+	IndexRevision       RunRevisionIndex
 	LocalInventory      bool
 	StoreGC             RunStoreGC
+	RevisionGC          RunRevisionGC
 	StoreBackup         RunStoreBackup
 	StoreRecoveryReport RunStoreRecoveryReport
 	StoreRestore        RunStoreRestore
@@ -104,8 +107,14 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr
 			text = strings.Replace(text, repoLine, repoLine+commands, 1)
 			text += "Index progress goes to stderr. Source is read-only.\n"
 		}
+		if deps.IndexRevision != nil {
+			text += "  mce4d index --worktree-id <id> --profile-id <id> --revision <full-commit-oid>\n"
+		}
 		if deps.StoreGC != nil {
 			text += "  mce4d store gc --worktree-id <id> --profile-id <id> [--report-only | --apply --confirm]\nGC defaults to a read-only report; each applied generation is a separate transaction.\n"
+		}
+		if deps.RevisionGC != nil {
+			text += "  mce4d store gc --worktree-id <id> --profile-id <id> --revision-job <digest> [--report-only | --apply --confirm]\n"
 		}
 		if deps.ListRepos != nil {
 			text += "  mce4d repo list --json\n"
@@ -264,6 +273,9 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr
 		if len(args) > 1 && args[1] == "recover" {
 			return runStoreRecoveryReport(ctx, args, configPath, stdout, stderr, deps.StoreRecoveryReport)
 		}
+		if len(args) > 1 && args[1] == "gc" && containsFlag(args[2:], "--revision-job") {
+			return runRevisionGC(ctx, args, configPath, stdout, stderr, deps.RevisionGC)
+		}
 		return runStore(ctx, args, configPath, stdout, stderr, deps.StoreGC, deps.StoreBackup)
 	}
 	if len(args) > 0 && args[0] == "bench" {
@@ -345,6 +357,9 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser, stdout, stderr
 		return 0
 	}
 	if len(args) > 0 && (args[0] == "index" || args[0] == "watch") {
+		if slices.Contains(args[1:], "--revision") {
+			return runRevisionIndex(ctx, args, configPath, stderr, deps.IndexRevision)
+		}
 		return runIndex(ctx, args, configPath, stderr, deps.Index)
 	}
 	if len(args) == 4 && args[0] == "query" && args[2] == "--input-json" {

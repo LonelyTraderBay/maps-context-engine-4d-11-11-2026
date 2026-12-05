@@ -402,7 +402,7 @@ func symbolSearchQuery(request search.Request, generation string) (string, []any
 		)`
 		args = append(args, generation, request.Query)
 	case "question":
-		predicate, predicateArgs, rank, rankArgs := questionSymbolOrder(request.Query)
+		predicate, predicateArgs, rank, rankArgs := questionSymbolOrder(request.Query, request.QuestionPathHints)
 		where += " AND " + predicate
 		args = append(args, predicateArgs...)
 		order, orderArgs = rank, rankArgs

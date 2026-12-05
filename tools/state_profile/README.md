@@ -261,6 +261,101 @@ expected revision and epoch contracts. Policy roots must be approved by the
 installation. A `typed_when_available` profile bound to the current provider
 can publish syntax fallback while typed analysis requires its own proof.
 
+### Windows revision indexing
+
+Use a registered worktree and authorized profile with the approved Git
+executable recorded in policy by its absolute path and SHA-256. Keep the
+full 40-character commit ID. The worker opens a protected view of local
+Git objects, and a successful run publishes read-only text for that commit.
+The Git copy must contain all ordinary blob objects needed by the commit.
+An admitted path with a missing blob or Git LFS pointer stops
+publication and retains the previous generation.
+
+```powershell
+$env:MCE4D_HOME = 'C:\MCE4D-Control\new-profile'
+$env:MCE4D_WINDOWS_ROLE_IPC = '1'
+$worktree = '<worktree-id>'
+$profile = '<profile-digest>'
+$commit = '<40-character-commit-id>'
+mce4d.exe index --worktree-id $worktree --profile-id $profile --revision $commit
+'{}' | mce4d.exe --worktree-id $worktree --profile-id $profile query status --input-json -
+'{"mode":"text","query":"void main() {","limit":20}' |
+  mce4d.exe --worktree-id $worktree --profile-id $profile query locate --input-json -
+```
+
+During the first run, `inventory_remaining=unknown` means Git is still
+streaming its inventory. After `phase=published`, record the commit,
+generation, number of enumerated and indexed entries, and admitted text
+bytes. Check the status scope matches that generation and compare the
+authorized inventory and per-file SHA-256 with an independent Git oracle.
+An exit status of 6 from a text revision query includes structured partial
+coverage. Check its JSON for the active generation, exclusions and gaps.
+Use the same pair in MCP or Explorer for the published text and exact
+byte ranges. CLI, MCP and Explorer requests have output and page budgets.
+
+The repository can grow across batches. Per-file admission still uses the
+smaller `max_file_bytes` from runtime and policy. The runtime defaults
+to 2 MiB per file. Admission checks file size before classifying its
+content. The configured `max_worktree_cache_bytes` and mounted
+volume constrain SQLite and Git scratch. The revision writer gives at
+most half that configured cache budget to its SQLite state. Set
+`index_timeout_ms` for the full cold operation using the prior run time,
+with reserve for slower disk conditions. Use the protected deployment's
+`runtime.json` for these settings. Preserve its owner and DACL when
+changing the requested budget. Runtime budget increases preserve the job
+binding when the commit, policy and source admission rules match.
+
+Run the same index command after a pause or after increasing disk capacity.
+Confirm the job identity and then `phase=published`. For routine lookup,
+prefer selective queries and follow the returned cursor for more matches.
+A modern 256-part draft resumes from its verified source frontier after
+reconciling Git metadata. Legacy drafts retain their original batch replay.
+An incomplete job whose expected active head changed reports
+`REVISION_DRAFT_SUPERSEDED`. A missing artifact of an authenticated active
+head requires recovery.
+`index` and `watch` for this same pair report `REVISION_INDEX_ACTIVE`
+when a current Git commit owns it. Choose a separate profile for the
+working-tree capture, or continue with an explicit commit.
+
+For the upgrade, backup and restore sequence, see
+[Windows commit-store operations](../../docs/STORE_MAINTENANCE.md#kho-văn-bản-theo-commit-trên-windows).
+Measured capacity and lag are in the
+[large repository trial](../../docs/superpowers/plans/2026-11-25-maps-index-repo-lon-100gb.md).
+
+### Scoped Dart analysis on Windows
+
+The opt-in Dart profile uses bounded working-tree captures of declared
+library roots. Build the installation-owned AOT worker from
+`packages/dart-provider` with Dart 3.13.2 and its locked dependencies.
+Use the offline cache on the build machine.
+
+```powershell
+dart pub get --offline
+dart analyze
+dart test/resolve_fixture.dart
+dart compile exe bin/worker.dart -o '<new-provider-staging-directory>\worker.exe'
+```
+
+Stage `worker.exe`, SDK `lib` and SDK `version` below the protected
+installation's `control\dart` and `control\dart\sdk` as appropriate.
+Apply the controller DACL used by the other staged provider runtimes.
+The native fixture `TestWindowsPackagedDartSemantics` logs the worker SHA-256
+and aggregate SDK digest for the exact installed bytes. It provides a
+reproducible reference for materials, ACLs, profile and policy configuration.
+Register the effective Dart profile via `profile set`. Use `sdk_version`
+`3.13.2`, `sdk_digest`, `provider_digest` and a `packages` list. Each
+package entry contains `name`, `library_root` and `language_version`.
+Approve the installed `worker.exe` path and exact `provider_digest` in
+policy before running normal `index` with the Dart profile ID.
+
+The verified source group is limited to 16 MiB and up to 64 disjoint
+library roots. The provider reports partial coverage with diagnostics
+for resolution gaps, including missing packages and generated sources.
+The worker checks the source against the sealed manifest and resolves it
+with the SDK and owner-generated package configuration. An unchanged
+group reuses its authenticated facts. After a dependency or source
+change within the group, analysis runs again for that group.
+
 ### Windows backup and recovery
 
 In controller IPC mode, `mce4d.exe store backup` accepts one catalog or one

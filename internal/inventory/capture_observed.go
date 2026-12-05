@@ -10,7 +10,7 @@ import (
 	"os"
 )
 
-func readObservedCapture(ctx context.Context, root *paths.Root, path string, maxBytes int) (data []byte, resultErr error) {
+func readObservedRegular(ctx context.Context, root *paths.Root, path string, maxBytes int, candidate bool) (data []byte, resultErr error) {
 	file, err := root.OpenRegular(path)
 	if err != nil {
 		return nil, err
@@ -21,12 +21,12 @@ func readObservedCapture(ctx context.Context, root *paths.Root, path string, max
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
-	return readOpenedCapture(ctx, root, path, file, file, maxBytes)
+	return readOpenedCapture(ctx, root, path, file, file, maxBytes, candidate)
 }
 
 // readOpenedCapture is also exercised with a mutating reader in a fixture; in
 // production the reader is the securely opened file itself.
-func readOpenedCapture(ctx context.Context, root *paths.Root, path string, file *os.File, reader io.Reader, maxBytes int) ([]byte, error) {
+func readOpenedCapture(ctx context.Context, root *paths.Root, path string, file *os.File, reader io.Reader, maxBytes int, candidate bool) ([]byte, error) {
 	if err := verifyCaptureFile(file); err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func readOpenedCapture(ctx context.Context, root *paths.Root, path string, file 
 	}
 	current, err := root.OpenRegular(path)
 	if err != nil {
-		if errors.Is(err, paths.ErrRootChanged) {
+		if candidate && err == paths.ErrRegularMissing || errors.Is(err, paths.ErrRootChanged) {
 			return nil, err
 		}
 		return nil, errors.Join(ErrCaptureChanged, err)

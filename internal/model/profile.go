@@ -167,11 +167,26 @@ func DecodeEffectiveProfileJSON(data []byte, maxBytes int) (EffectiveProfile, er
 	case "powershell":
 		fields = []string{"schema_version", "language", "powershell_version", "executable_digest", "parser_digest", "provider_digest", "analysis_mode"}
 		result = &PowerShellProfile{}
+	case "dart":
+		fields = []string{"schema_version", "language", "sdk_version", "sdk_digest", "provider_digest", "packages"}
+		result = &DartProfile{}
 	default:
 		return nil, fmt.Errorf("unknown profile language")
 	}
-	if _, err := scopeObject(data, fields, nil); err != nil {
+	values, err := scopeObject(data, fields, nil)
+	if err != nil {
 		return nil, err
+	}
+	if head.Language == "dart" {
+		var packages []json.RawMessage
+		if err := json.Unmarshal(values["packages"], &packages); err != nil {
+			return nil, err
+		}
+		for _, item := range packages {
+			if _, err := scopeObject(item, []string{"name", "library_root", "language_version"}, nil); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := json.Unmarshal(data, result); err != nil {
 		return nil, err

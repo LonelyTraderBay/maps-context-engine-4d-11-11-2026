@@ -30,9 +30,10 @@ type windowsMaintenanceFiles struct {
 }
 
 type windowsControlACL struct {
-	owner      *windows.SID
-	reader     *windows.SID
-	toolOutput bool
+	owner        *windows.SID
+	reader       *windows.SID
+	toolOutput   bool
+	inheritOwner bool
 }
 
 const windowsControlRead = windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE
@@ -40,7 +41,7 @@ const windowsToolOutputAccess = windowsControlRead | windows.FILE_GENERIC_WRITE 
 
 func (p windowsControlACL) valid() bool {
 	return p.owner != nil && p.owner.IsValid() &&
-		(!p.toolOutput || p.reader != nil) &&
+		(!p.toolOutput || p.reader != nil) && (!p.inheritOwner || p.reader == nil) &&
 		(p.reader == nil || p.reader.IsValid() && !p.reader.Equals(p.owner) && !p.reader.IsWellKnown(windows.WinLocalSystemSid))
 }
 
@@ -53,7 +54,11 @@ func (p windowsControlACL) descriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 		return windows.SecurityDescriptorFromString("O:" + owner + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + owner + ")" +
 			fmt.Sprintf("(A;OICI;0x%x;;;%s)S:(ML;OICI;NW;;;LW)", windowsToolOutputAccess, p.reader.String()))
 	}
-	sddl := "O:" + owner + "D:P(A;;FA;;;SY)(A;;FA;;;" + owner + ")"
+	flags := ""
+	if p.inheritOwner {
+		flags = "OICI"
+	}
+	sddl := "O:" + owner + "D:P(A;" + flags + ";FA;;;SY)(A;" + flags + ";FA;;;" + owner + ")"
 	if p.reader != nil {
 		sddl += "(A;;FRFX;;;" + p.reader.String() + ")"
 	}
@@ -77,23 +82,46 @@ func (p windowsControlACL) check(file *os.File) error {
 		return errors.Join(ErrProfileDenied, err)
 	}
 	control, _, err := sd.Control()
-	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+	if err != nil || !p.inheritOwner && control&windows.SE_DACL_PROTECTED == 0 {
 		return errors.Join(ErrProfileDenied, err)
+	}
+	flagsRequired := uint8(0)
+	if p.inheritOwner {
+		info, err := file.Stat()
+		if err != nil {
+			return errors.Join(ErrProfileDenied, err)
+		}
+		if info.IsDir() {
+			if control&windows.SE_DACL_PROTECTED == 0 {
+				return ErrProfileDenied
+			}
+			flagsRequired = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+		}
 	}
 	acl, _, err := sd.DACL()
 	if err != nil || acl == nil || acl.AceCount == 0 {
 		return errors.Join(ErrProfileDenied, err)
 	}
+	var inheritableOwner bool
+	var inheritableSystem bool
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(acl, i, &ace); err != nil {
 			return errors.Join(ErrProfileDenied, err)
 		}
-		if ace == nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !p.toolOutput && ace.Header.AceFlags != 0 {
+		if ace == nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+			!p.toolOutput && !p.inheritOwner && ace.Header.AceFlags != 0 ||
+			p.inheritOwner && ace.Header.AceFlags & ^uint8(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE|windows.INHERITED_ACE) != 0 {
 			return ErrProfileDenied
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if sid.Equals(p.owner) || sid.IsWellKnown(windows.WinLocalSystemSid) {
+		isOwner := sid.Equals(p.owner)
+		isSystem := sid.IsWellKnown(windows.WinLocalSystemSid)
+		if isOwner || isSystem {
+			if flagsRequired != 0 && ace.Header.AceFlags == flagsRequired && ace.Mask == windows.ACCESS_MASK(windows.STANDARD_RIGHTS_REQUIRED|windows.SYNCHRONIZE|0x1ff) {
+				inheritableOwner = inheritableOwner || isOwner
+				inheritableSystem = inheritableSystem || isSystem
+			}
 			continue
 		}
 		allowed := windows.ACCESS_MASK(windowsControlRead)
@@ -103,6 +131,9 @@ func (p windowsControlACL) check(file *os.File) error {
 		if p.reader == nil || !sid.Equals(p.reader) || ace.Mask & ^allowed != 0 {
 			return ErrProfileDenied
 		}
+	}
+	if flagsRequired != 0 && !(inheritableOwner && inheritableSystem) {
+		return ErrProfileDenied
 	}
 	return nil
 }
@@ -295,7 +326,11 @@ func openWindowsControlEntryShared(dir *os.File, name string, descriptor *window
 	return paths.OpenWindowsEntry(dir, name, descriptor, rename, disposition, share)
 }
 
-func (j windowsMaintenanceFiles) publish(ctx context.Context, dir *os.File, descriptor *windows.SECURITY_DESCRIPTOR, name string, raw []byte, replace bool, boundary func(string)) (resultErr error) {
+func (j windowsMaintenanceFiles) publish(ctx context.Context, dir *os.File, descriptor *windows.SECURITY_DESCRIPTOR, name string, raw []byte, replace bool, boundary func(string)) error {
+	return j.publishChecked(ctx, dir, descriptor, name, raw, replace, nil, boundary)
+}
+
+func (j windowsMaintenanceFiles) publishChecked(ctx context.Context, dir *os.File, descriptor *windows.SECURITY_DESCRIPTOR, name string, raw []byte, replace bool, authorize func(context.Context) error, boundary func(string)) (resultErr error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -322,6 +357,11 @@ func (j windowsMaintenanceFiles) publish(ctx context.Context, dir *os.File, desc
 	}
 	if err := errors.Join(ctx.Err(), j.acl.check(dir), j.control.Verify(), paths.VerifyRegularFile(file)); err != nil {
 		return err
+	}
+	if authorize != nil {
+		if err := authorize(ctx); err != nil {
+			return err
+		}
 	}
 	if err := renameWindowsControlEntry(file, name, replace); err != nil {
 		return err

@@ -174,8 +174,15 @@ func verifyCapturedFiles(ctx context.Context, request RevalidateRequest, manifes
 			return ErrSnapshotUnverifiable
 		}
 		total += *item.ByteLength
-		authorize := func(ctx context.Context, name string) error { return authorizeSource(ctx, source, name) }
-		current, err := inventory.CaptureFile(ctx, request.Inventory.Root, request.Inventory.Scanner, item.Path, request.MaxFileBytes, authorize)
+		var authorityErr error
+		authorize := func(ctx context.Context, name string) error {
+			authorityErr = authorizeSource(ctx, source, name)
+			return authorityErr
+		}
+		current, err := inventory.CaptureCandidateFile(ctx, request.Inventory.Root, request.Inventory.Scanner, item.Path, request.MaxFileBytes, authorize)
+		if err == paths.ErrRegularMissing && authorityErr == nil {
+			return ErrSnapshotChanged
+		}
 		if err != nil {
 			return err
 		}

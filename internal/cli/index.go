@@ -20,6 +20,7 @@ type IndexProgress struct {
 type RunIndex func(context.Context, string, string, string, bool, bool, func(IndexProgress) error) error
 
 var ErrIndexRecovery = errors.New("index operation outcome requires recovery")
+var ErrRevisionIndexActive = errors.New("explicit Git revision already owns the index scope")
 
 func runIndex(ctx context.Context, args []string, config string, stderr io.Writer, run RunIndex) int {
 	diagnostic := func(message string, code int) int { _, _ = fmt.Fprintln(stderr, "mce4d: "+message); return code }
@@ -62,6 +63,8 @@ func runIndex(ctx context.Context, args []string, config string, stderr io.Write
 		return diagnostic("index outcome requires reconciliation before retrying", 3)
 	case errors.Is(err, app.ErrCoreStoreRecovery):
 		return diagnostic("STORE_RECOVERY_REQUIRED; use explicit store recovery", 3)
+	case errors.Is(err, ErrRevisionIndexActive):
+		return diagnostic("REVISION_INDEX_ACTIVE. Use index --revision with a full commit or a separate profile for working-tree indexing.", 3)
 	case ctx.Err() != nil || errors.Is(err, context.Canceled):
 		return diagnostic("index/watch cancelled", 4)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, runtime.ErrWorktreeBusy), errors.Is(err, runtime.ErrStoreMaintenance), errors.Is(err, app.ErrCoreLimit):

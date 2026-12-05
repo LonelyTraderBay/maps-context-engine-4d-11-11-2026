@@ -40,6 +40,10 @@ func TestWindowsProfileRoleProcess(t *testing.T) {
 }
 
 func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
+	testWindowsPackagedProfile(t, nil)
+}
+
+func testWindowsPackagedProfile(t *testing.T, use func(context.Context, windowsRevisionFixture), copyTargets ...string) {
 	bin := os.Getenv("MCE4D_WIN_PACKAGE_FIXTURE")
 	if bin == "" {
 		t.Skip("requires the packaged state-profile executable")
@@ -155,6 +159,12 @@ func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
 	}
 	args := []string{"prepare", "--root", root, "--target-root", target, "--engine-sid", engine.sid.String(), "--client-sid", client.sid.String(),
 		"--target-root", secondTarget, "--git-ignore", ignore}
+	if len(copyTargets) > 2 {
+		t.Fatal("at most two isolated source copies per fixture")
+	}
+	for _, copy := range copyTargets {
+		args = append(args, "--target-root", copy)
+	}
 	s18Bundle := os.Getenv("MCE4D_WIN_S18_BUNDLE")
 	var thirdTarget string
 	if s18Bundle != "" {
@@ -425,6 +435,26 @@ func TestWindowsPackagedProfileRoleVerification(t *testing.T) {
 	if err := json.Unmarshal(out, &slot); err != nil || !slot.Verified || slot.WorktreeID != worktree ||
 		!model.ValidUUID(slot.IndexIncarnation) || !model.ValidUUID(slot.RecordsIncarnation) || slot.IndexIncarnation == slot.RecordsIncarnation {
 		t.Fatalf("worktree staging returned invalid identities: %s, %v", out, err)
+	}
+	if use != nil {
+		prepareSecondWindowsWorktree(t, secondTarget)
+		second := strings.Fields(string(register(0, "0", "0", secondTarget, true)))
+		if len(second) != 5 || !model.ValidUUID(second[2]) || !model.ValidDigest(second[4]) {
+			t.Fatalf("unexpected second revision fixture: %q", second)
+		}
+		run(0, "worktree-create", "--root", root, "--worktree-id", second[2])
+		t.Setenv("MCE4D_WINDOWS_ROLE_IPC", "1")
+		fixture := windowsRevisionFixture{bin: bin, root: root, target: target, worktree: worktree, profile: registration[4], second: second[2], secondProfile: second[4]}
+		for _, target := range copyTargets {
+			copy := strings.Fields(string(register(0, "0", "0", target, true)))
+			if len(copy) != 5 || !model.ValidUUID(copy[2]) || !model.ValidDigest(copy[4]) {
+				t.Fatalf("could not register isolated copy: %q", copy)
+			}
+			run(0, "worktree-create", "--root", root, "--worktree-id", copy[2])
+			fixture.copies = append(fixture.copies, windowsRevisionTestBinding{copy[2], copy[4]})
+		}
+		use(ctx, fixture)
+		return
 	}
 	worktreeDir := filepath.Join(control, "worktrees", worktree)
 	if marker := readFixture(filepath.Join(worktreeDir, "worktree.json")); !bytes.Contains(marker, []byte(`"stage":"CREATING"`)) {

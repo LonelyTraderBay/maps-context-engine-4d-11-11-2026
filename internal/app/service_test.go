@@ -461,3 +461,26 @@ func TestCoreServiceStructuredHostAndTimeoutModes(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreServiceRejectsForeignLocateRelationScope(t *testing.T) {
+	f := newFreshnessFixture(t, "analysis_snapshot")
+	m := f.scope.Members[0]
+	source := model.SourceRef{WorktreeID: m.WorktreeID, ProfileID: m.ProfileID, GenerationID: m.GenerationID, Path: f.live.Path(), ContentHash: f.live.ContentHash(), Range: model.ByteRange{EndByte: 1}}
+	symbol := model.SymbolRef{Kind: "symbol", SymbolID: "target", GraphIdentity: model.GraphIdentity{WorktreeID: m.WorktreeID, ProfileID: m.ProfileID, GenerationID: m.GenerationID}}
+	endpoint := model.LocateRelationEndpoint{Ref: symbol, QualifiedName: "p.Target", SourceRef: source}
+	for _, field := range []string{"from.ref", "to.ref", "from.source", "to.source", "site", "excerpt"} {
+		data := model.LocateData{Relations: []model.LocateRelation{{From: endpoint, To: endpoint, Site: source}}, Excerpts: []model.LocatedExcerpt{{SourceRef: source}}}
+		rel := &data.Relations[0]
+		foreign := "99999999-9999-4999-8999-999999999999"
+		fields := map[string]*string{"from.ref": &rel.From.Ref.GenerationID, "to.ref": &rel.To.Ref.GenerationID, "from.source": &rel.From.SourceRef.GenerationID, "to.source": &rel.To.SourceRef.GenerationID, "site": &rel.Site.GenerationID, "excerpt": &data.Excerpts[0].SourceRef.GenerationID}
+		response := coreTestEnvelope(coreTestOptions(), &f.scope)
+		response.Data = data
+		if err := validateCoreResponseScope(response, 32768); err != nil {
+			t.Fatal(err)
+		}
+		*fields[field] = foreign
+		if err := validateCoreResponseScope(response, 32768); !errors.Is(err, ErrCoreBackend) {
+			t.Errorf("%s passed with foreign generation: %v", field, err)
+		}
+	}
+}

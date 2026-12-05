@@ -1,0 +1,8 @@
+name: mce4d_dart_provider
+publish_to: none
+environment:
+  sdk: '>=3.13.2 <3.14.0'
+dependencies:
+  analyzer: 10.2.0
+  crypto: 3.0.7
+  path: 1.9.1

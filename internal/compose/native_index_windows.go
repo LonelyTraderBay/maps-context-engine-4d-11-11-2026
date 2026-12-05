@@ -17,6 +17,7 @@ import (
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/snapshot"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/store/sqlite/index"
+	dartprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/dart-provider"
 	powershellprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/powershell-provider"
 	pythonprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/python-provider"
 	tsprovider "github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/packages/ts-provider"
@@ -32,6 +33,18 @@ const (
 var errWindowsSnapshotChanged = errors.New("Windows index snapshot changed during reconciliation")
 
 func windowsCaptureChanged(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		for _, cause := range causes {
+			if !windowsCaptureChanged(cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return windowsCaptureChanged(cause)
+	}
 	return err == errWindowsSnapshotChanged || err == inventory.ErrWalkChanged || err == inventory.ErrCaptureChanged
 }
 
@@ -66,7 +79,7 @@ func RunWindowsIndex(ctx context.Context, installation, selected, worktree, prof
 	}
 }
 
-func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile string, cpus int, full, watch bool) (_ NativeIndexProgress, _ time.Duration, _ bool, resultErr error) {
+func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile string, cpus int, full, watch bool) (_ NativeIndexProgress, _ time.Duration, wasDeferred bool, resultErr error) {
 	started := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, started.Add(windowsIndexMaxDuration))
 	defer cancel()
@@ -80,6 +93,9 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		if typed != nil {
 			resultErr = errors.Join(resultErr, typed.proof.Close())
+		}
+		if resultErr != nil {
+			wasDeferred = false
 		}
 	}()
 	result, err := sqlite.RunWindowsIndexMutation(ctx, installation, worktree, profile, func(scope sqlite.WindowsIndexScope) (sqlite.WindowsIndexPlan[NativeIndexProgress], error) {
@@ -120,17 +136,28 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		if watch && c.scope.Binding.AddonProfile != nil && windowsCaptureChanged(err) {
 			frozen, err = c.capture(indexCtx)
 		}
+		deferPreflightDrift := func(err error) error {
+			if watch && windowsCaptureChanged(err) {
+				if checkErr := c.scope.Check(indexCtx); checkErr != nil {
+					return errors.Join(err, checkErr)
+				}
+				deferred = true
+			}
+			return err
+		}
 		if err != nil {
-			return plan, err
+			return plan, deferPreflightDrift(err)
 		}
 		var facts windowsFactStage
 		var generation string
+		reuseDart := c.addon != nil && c.addon.id == dartprovider.ProviderID && !full &&
+			c.reusableDartClosure(indexCtx, installation, frozen)
 		if c.powershell != nil {
 			facts, err = c.analyzePowerShell(indexCtx, installation, frozen)
 			if err != nil {
 				return plan, err
 			}
-		} else if c.addon != nil {
+		} else if c.addon != nil && !reuseDart {
 			generation, err = nativeOperationID()
 			if err != nil {
 				return plan, err
@@ -142,15 +169,12 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 		}
 		if binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available" {
 			typed, err = c.analyzeTypedGo(indexCtx, frozen, effective.Core.MaxWorktreeCacheBytes)
-			if watch && windowsCaptureChanged(err) {
-				deferred = true
-				return plan, errWindowsSnapshotChanged
-			}
 			if err != nil {
-				return plan, err
+				return plan, deferPreflightDrift(err)
 			}
 		}
-		if (facts != nil || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") && !full {
+		reuseGoSyntaxWatch := watch && binding.Profile != nil && binding.Profile.AnalysisMode == "syntax"
+		if !full && (facts != nil || reuseDart || reuseGoSyntaxWatch || binding.Profile != nil && binding.Profile.AnalysisMode == "typed_when_available") {
 			// Recheck the capture before writing a receipt. If a save
 			// arrived during this scan, reconcile it on the next poll.
 			plan.Reuse = func(store *index.Store) (NativeIndexProgress, bool, error) {
@@ -163,22 +187,41 @@ func runWindowsIndexOnce(ctx context.Context, installation, worktree, profile st
 					return NativeIndexProgress{}, false, err
 				}
 				current, err := c.indexProgress(indexCtx, store, frozen, false)
+				if err == nil && reuseDart && !current.Unchanged {
+					return NativeIndexProgress{}, false, ErrScopeChanged
+				}
 				return current, current.Unchanged, err
 			}
 		}
 		plan.CacheLimit = effective.Core.MaxWorktreeCacheBytes
 		plan.Publish = func(store *index.Store, writer *runtime.Writer, job string) (NativeIndexProgress, error) {
-			return c.publish(indexCtx, store, writer, job, frozen, full, generation, facts, typed)
+			var deferWatch *bool
+			if watch {
+				deferWatch = &deferred
+			}
+			return c.publish(indexCtx, store, writer, job, frozen, full, generation, facts, typed, c.revalidate, deferWatch)
 		}
 		return plan, nil
 	})
-	if deferred && err == errWindowsSnapshotChanged {
+	if deferred && windowsCaptureChanged(err) && ctx.Err() == nil {
 		return NativeIndexProgress{}, poll, true, nil
 	}
 	if err != nil {
 		err = errors.Join(err, ctx.Err())
 	}
-	return result, poll, deferred, err
+	return result, poll, deferred && err == nil, err
+}
+
+// Hold the normal writer authority during the speculative lookup. A missing
+// or dirty image falls through to regular preparation and reconciliation.
+func (c windowsIndexCapture) reusableDartClosure(ctx context.Context, installation string, frozen *snapshot.Snapshot) bool {
+	b := c.scope.Binding
+	previous, err := sqlite.OpenWindowsScopedPools(ctx, installation, b.WorktreeID, b.ProfileID)
+	if err != nil {
+		return false
+	}
+	progress, err := c.indexProgress(ctx, previous.Index, frozen, false)
+	return errors.Join(err, previous.Close()) == nil && progress.Unchanged
 }
 
 type windowsIndexConfig struct {
@@ -218,6 +261,9 @@ func newWindowsIndexCapture(scope sqlite.WindowsIndexScope, limits model.CoreRun
 		}
 		addon = &windowsAddon{directory: "python", executable: "python.exe", digest: profile.InterpreterDigest, id: pythonprovider.ProviderID,
 			programName: "worker.py", program: program, analyze: pythonprovider.AnalyzeWindows}
+	case *model.DartProfile:
+		addon = &windowsAddon{directory: "dart", executable: dartprovider.Executable, digest: profile.ProviderDigest,
+			id: dartprovider.ProviderID, analyze: dartprovider.AnalyzeWindows}
 	}
 	if scope.Binding.Profile == nil && ps == nil && addon == nil {
 		return windowsIndexCapture{}, app.ErrCoreUnsupported
@@ -235,12 +281,15 @@ func newWindowsIndexCapture(scope sqlite.WindowsIndexScope, limits model.CoreRun
 	if addon != nil && addon.id == tsprovider.ProviderID {
 		maxSource = windowsTSSourceLimit
 	}
+	if addon != nil && addon.id == dartprovider.ProviderID {
+		maxSource = dartprovider.MaxSourceBytes
+	}
 	return windowsIndexCapture{scope: scope, scanner: scanner, maxEntries: int(min(limits.MaxIndexedFiles, 100000)),
 		maxFile: int(maxFile), maxBytes: min(policy.MaxSourceBytes, limits.MaxSourceBytesPerSnapshot, maxSource), powershell: ps, addon: addon}, nil
 }
 
 func (c windowsIndexCapture) capturePath(name string) bool {
-	switch c.scope.Binding.AddonProfile.(type) {
+	switch profile := c.scope.Binding.AddonProfile.(type) {
 	case *model.PowerShellProfile:
 		return powershellprovider.SupportsPath(name)
 	case *model.TSProfile:
@@ -258,6 +307,16 @@ func (c windowsIndexCapture) capturePath(name string) bool {
 			}
 		}
 		return strings.EqualFold(filepath.Ext(name), ".py")
+	case *model.DartProfile:
+		if !strings.HasSuffix(name, ".dart") {
+			return false
+		}
+		for _, pkg := range profile.Packages {
+			if strings.HasPrefix(name, pkg.LibraryRoot+"/") {
+				return true
+			}
+		}
+		return false
 	default:
 		switch strings.ToLower(filepath.Base(name)) {
 		case "contributors", "codeowners":
@@ -424,11 +483,16 @@ func (c windowsIndexCapture) indexProgress(ctx context.Context, store *index.Sto
 }
 
 func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, writer *runtime.Writer, job string,
-	frozen *snapshot.Snapshot, full bool, generation string, facts windowsFactStage, typed *windowsTypedGo) (_ NativeIndexProgress, resultErr error) {
+	frozen *snapshot.Snapshot, full bool, generation string, facts windowsFactStage, typed *windowsTypedGo,
+	revalidate func(context.Context, *snapshot.Snapshot) error, deferWatch *bool) (_ NativeIndexProgress, resultErr error) {
 	b := c.scope.Binding
 	manifest := frozen.Manifest()
 	authorize := c.authorizeGeneration
-	if err := c.revalidate(ctx, frozen); err != nil {
+	if err := revalidate(ctx, frozen); err != nil {
+		if deferWatch != nil && windowsCaptureChanged(err) && ctx.Err() == nil {
+			*deferWatch = true
+			return NativeIndexProgress{}, nil
+		}
 		return NativeIndexProgress{}, err
 	}
 	progress, err := c.indexProgress(ctx, store, frozen, full)
@@ -463,8 +527,12 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 	if err != nil {
 		return NativeIndexProgress{}, err
 	}
+	var cancelledForDrift bool
 	defer func() {
 		resultErr = errors.Join(resultErr, store.ReleaseProviderStage(ctx, write, stream, authorize))
+		if cancelledForDrift && resultErr == nil {
+			*deferWatch = true
+		}
 	}()
 	done := model.ProviderDone{ProviderProtocol: 1, Type: "analyze_done", JobID: job, Status: "partial", InputDigest: manifest.SnapshotDigest}
 	var analyzed map[string]string
@@ -507,8 +575,13 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 		MaxFrameBytes: 16 << 20, AuthorizeGeneration: authorize}); err != nil {
 		return NativeIndexProgress{}, err
 	}
+	var lateDrift bool
 	err = store.PublishProvider(ctx, index.PublishProviderRequest{Capture: write, Stream: stream, AuthorizeGeneration: authorize,
-		Revalidate: c.revalidate, VerifyProvider: func(ctx context.Context, snap *snapshot.Snapshot, observed model.ProviderDone) error {
+		Revalidate: func(ctx context.Context, captured *snapshot.Snapshot) error {
+			err := revalidate(ctx, captured)
+			lateDrift = windowsCaptureChanged(err)
+			return err
+		}, VerifyProvider: func(ctx context.Context, snap *snapshot.Snapshot, observed model.ProviderDone) error {
 			if observed.InputDigest != manifest.SnapshotDigest || observed.JobID != job || observed.Sequence != done.Sequence ||
 				snap.Manifest().SnapshotDigest != manifest.SnapshotDigest {
 				return index.ErrCaptureMismatch
@@ -527,6 +600,15 @@ func (c windowsIndexCapture) publish(ctx context.Context, store *index.Store, wr
 			return c.scope.Check(ctx)
 		}, MaxFacts: 1000000, MaxFrameBytes: 16 << 20})
 	if err != nil {
+		if deferWatch != nil && lateDrift && windowsCaptureChanged(err) && ctx.Err() == nil {
+			// Staging changed the WAL image. Give the owner a terminal image
+			// to authenticate before the watcher retries.
+			if cancelErr := store.CancelBuildingGeneration(ctx, index.CancelBuildingRequest{Capture: write, Stream: stream, Authorize: authorize}); cancelErr != nil {
+				return NativeIndexProgress{}, errors.Join(err, cancelErr)
+			}
+			cancelledForDrift = true
+			return NativeIndexProgress{}, nil
+		}
 		return NativeIndexProgress{}, err
 	}
 	progress.GenerationID = generation

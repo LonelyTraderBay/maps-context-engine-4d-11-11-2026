@@ -50,8 +50,8 @@ func CheckPath(path string) error {
 // Scanner applies a bounded, deliberately finite set of high-confidence
 // indicators. A clean result does not guarantee that content contains no secret.
 type Scanner struct {
-	maxBytes   int
-	indicators []*regexp.Regexp
+	maxBytes  int
+	indicator *regexp.Regexp
 }
 
 func NewScanner(maxBytes int) (*Scanner, error) {
@@ -62,15 +62,11 @@ func NewScanner(maxBytes int) (*Scanner, error) {
 		`-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----`,
 		`(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|password)\b\s*[:=]\s*["']?[A-Za-z0-9_+/=-]{16,}`,
 	}
-	scanner := &Scanner{maxBytes: maxBytes}
-	for _, expr := range expressions {
-		r, err := regexp.Compile(expr)
-		if err != nil {
-			return nil, err
-		}
-		scanner.indicators = append(scanner.indicators, r)
+	indicator, err := regexp.Compile("(?:" + strings.Join(expressions, ")|(?:") + ")")
+	if err != nil {
+		return nil, err
 	}
-	return scanner, nil
+	return &Scanner{maxBytes: maxBytes, indicator: indicator}, nil
 }
 func (s *Scanner) CheckContent(content []byte) error {
 	if s == nil || s.maxBytes <= 0 || len(content) > s.maxBytes {
@@ -79,10 +75,8 @@ func (s *Scanner) CheckContent(content []byte) error {
 	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		return ErrInvalidText
 	}
-	for _, r := range s.indicators {
-		if r.Match(content) {
-			return ErrSecretBlocked
-		}
+	if s.indicator.Match(content) {
+		return ErrSecretBlocked
 	}
 	return nil
 }

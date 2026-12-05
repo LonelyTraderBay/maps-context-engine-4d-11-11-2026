@@ -11,6 +11,56 @@ const ts = require(join(root, 'lib/typescript.js'));
 assert.equal(ts.version, '5.9.3');
 assert.equal(process.permission.has('child'), false);
 
+function openConfig(extended, captured) {
+  const files = new Map(Object.entries({
+    '/capture/app/tsconfig.json': JSON.stringify({ extends: extended, files: ['main.ts'] }),
+    '/capture/app/main.ts': 'export const value = 1;',
+    ...captured,
+  }));
+  return compilerHost(ts, root, files).open('/capture/app/tsconfig.json');
+}
+
+test('TS config loads a captured JSON base through a local path without its suffix', () => {
+  const program = openConfig('../config/base', {
+    '/capture/config/base.json': '{"compilerOptions":{"noLib":true,"strict":true}}',
+  });
+  assert.equal(program.getCompilerOptions().strict, true);
+});
+
+test('TS config loads local bases in array order, including nested extensionless paths', () => {
+  const program = openConfig(['../config/base.json', '../config/override'], {
+    '/capture/config/base.json': '{"compilerOptions":{"noLib":true,"strict":true}}',
+    '/capture/config/override.json': '{"extends":"./other","compilerOptions":{"strict":false}}',
+    '/capture/config/other.json': '{"compilerOptions":{"allowJs":true}}',
+  });
+  const { noLib, strict, allowJs } = program.getCompilerOptions();
+  assert.deepEqual({ noLib, strict, allowJs }, { noLib: true, strict: false, allowJs: true });
+});
+
+test('TS config rejects a captured extensionless file that shadows the JSON base', () => {
+  assert.throws(() => openConfig('./base', {
+    '/capture/app/base': '{"compilerOptions":{"plugins":[{"name":"./plugin.cjs"}]}}',
+    '/capture/app/base.json': '{"compilerOptions":{"noLib":true}}',
+  }), { message: 'TS_CONFIG_OUTSIDE_CAPTURE' });
+});
+
+test('TS config checks every array base and nested config against the capture rules', () => {
+  const captured = {
+    '/capture/app/base.json': '{"compilerOptions":{"noLib":true}}',
+    '/capture/app/plugins.json': '{"compilerOptions":{"plugins":[{"name":"./plugin.cjs"}]}}',
+    '/capture/app/acquire.json': '{"typeAcquisition":{"enable":true}}',
+    '/capture/app/reference.json': '{"references":[{"path":"../../outside"}]}',
+    '/capture/app/cycle.json': '{"extends":["./tsconfig"]}',
+  };
+  for (const name of ['./plugins', './acquire.json']) {
+    assert.throws(() => openConfig([name, './base'], captured), { message: 'TS_CONFIG_PLUGINS_UNSUPPORTED' });
+  }
+  for (const name of ['../../outside', './missing', './reference', 'package/base', '/capture/app/base.json']) {
+    assert.throws(() => openConfig(['./base', name], captured), { message: 'TS_CONFIG_OUTSIDE_CAPTURE' });
+  }
+  assert.throws(() => openConfig(['./base', './cycle'], captured), { message: 'TS_CONFIG_CYCLE' });
+});
+
 const supports = {
   '/capture/tsconfig.json': '{"compilerOptions":{"target":"es2022","module":"esnext","moduleResolution":"bundler","jsx":"preserve","types":[],"lib":["es2022","dom"]},"files":["routes.tsx","router.d.ts","page.tsx"]}',
   '/capture/router.d.ts': 'declare module "react-router-dom" { export function Route(value: object): JSX.Element; export function Routes(value: object): JSX.Element; }\n' +

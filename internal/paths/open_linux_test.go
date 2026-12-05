@@ -86,6 +86,31 @@ func TestConfinedOpenRejectsEscapesAndNonRegular(t *testing.T) {
 	}
 }
 
+func TestConfinedRegularMissingDistinguishesRootAndDirectory(t *testing.T) {
+	base := t.TempDir()
+	name := filepath.Join(base, "root")
+	if err := os.Mkdir(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenRoot(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if _, err := root.OpenRegular("missing.go"); err != ErrRegularMissing || !errors.Is(err, os.ErrNotExist) || !os.IsNotExist(err) {
+		t.Fatalf("missing file must retain not-exist semantics: %v", err)
+	}
+	if _, err := root.OpenDirectory("missing"); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrRegularMissing) {
+		t.Fatalf("missing directory should retain its existing error: %v", err)
+	}
+	if err := os.Rename(name, filepath.Join(base, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.OpenRegular("missing.go"); !errors.Is(err, ErrRootChanged) {
+		t.Fatalf("missing root must fail the authority check: %v", err)
+	}
+}
+
 func TestVerifyRegularFileDetectsNewHardLink(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")

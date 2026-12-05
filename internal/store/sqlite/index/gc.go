@@ -35,31 +35,39 @@ func (s *Store) PurgeDerivedIndex(ctx context.Context, job string, writer ports.
 		return authorize(ctx, worktree)
 	}}
 	return s.gcTransaction(ctx, request, true, func(tx *sql.Tx, check func() error) error {
-		rows, err := tx.QueryContext(ctx, `SELECT generation_id,state FROM generations ORDER BY generation_id LIMIT 129`)
-		if err != nil {
-			return err
-		}
-		var generations []string
-		for rows.Next() {
-			var generation, state string
-			if err := rows.Scan(&generation, &state); err != nil {
-				return errors.Join(err, rows.Close())
-			}
-			if !validUUID(generation) || state == "BUILDING" || len(generations) == 128 {
-				return errors.Join(ErrGenerationConflict, rows.Close())
-			}
-			generations = append(generations, generation)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM active_generations`); err != nil {
 			return err
 		}
-		for _, generation := range generations {
-			result := GCResult{GenerationID: generation, Rows: make(map[string]int64)}
-			if err := s.collectGCGeneration(ctx, tx, generation, true, &result, check); err != nil {
+		const pageSize = 128
+		// Deleting a page makes the next page the first remaining rows. Keep
+		// all pages in this transaction so any later refusal rolls back the purge.
+		for {
+			rows, err := tx.QueryContext(ctx, `SELECT generation_id,state FROM generations ORDER BY generation_id LIMIT ?`, pageSize)
+			if err != nil {
 				return err
+			}
+			var generations []string
+			for rows.Next() {
+				var generation, state string
+				if err := rows.Scan(&generation, &state); err != nil {
+					return errors.Join(err, rows.Close())
+				}
+				if !validUUID(generation) || state == "BUILDING" {
+					return errors.Join(ErrGenerationConflict, rows.Close())
+				}
+				generations = append(generations, generation)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			for _, generation := range generations {
+				result := GCResult{GenerationID: generation, Rows: make(map[string]int64)}
+				if err := s.collectGCGeneration(ctx, tx, generation, true, &result, check); err != nil {
+					return err
+				}
+			}
+			if len(generations) < pageSize {
+				break
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM content_blobs`); err != nil {

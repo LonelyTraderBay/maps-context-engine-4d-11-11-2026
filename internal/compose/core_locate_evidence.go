@@ -3,6 +3,9 @@ package compose
 import (
 	"context"
 	"errors"
+	"path"
+	"slices"
+	"strings"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/contextpack"
@@ -14,6 +17,9 @@ import (
 const locateExcerptLimit = 24
 const locateEvidenceBudget = 20 << 10
 const locateRouteEvidenceBudget = 8 << 10
+const locateEvidenceRootLimit = 3
+
+var errLocateHintPathDenied = errors.New("optional locate hint path denied")
 
 var locateEvidenceRelations = []string{
 	"ROUTE_COMPONENT", "RENDERS_COMPONENT", "RENDERS_JSX", "BINDS_EVENT",
@@ -27,6 +33,7 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		return nil, app.ErrCoreInput
 	}
 	routeOnly := request.Focus == "route"
+	relationFocus := request.RelationFocus != ""
 	goQuestion := request.Match == "question" && !routeOnly && scope.Binding.Profile != nil && len(request.Kinds) == 0 && request.Package == nil
 	budget := int64(locateEvidenceBudget)
 	if goQuestion {
@@ -39,7 +46,7 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	member := scope.Vector.Members[0]
 	searchRequest.ProfileID, searchRequest.GenerationID = member.ProfileID, member.GenerationID
 	searchRequest.Mode, searchRequest.Query = "exact", *request.Query
-	searchRequest.Limit = int(min(3, request.Limit))
+	searchRequest.Limit = int(min(locateEvidenceRootLimit, request.Limit))
 	searchRequest.Kinds = request.Kinds
 	if request.Path != nil {
 		searchRequest.Path = *request.Path
@@ -54,8 +61,8 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		return b.Authority.boundPath(ctx, principal, scope.Binding.Policy, name)
 	}
 	searchRequest.AuthorizePath = checkPath
-	if goQuestion {
-		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest)
+	if goQuestion && !relationFocus {
+		blocks, err := b.locateGoQuestion(ctx, options, scope, searchRequest, "")
 		if err != nil || blocks != nil {
 			return blocks, err
 		}
@@ -72,10 +79,29 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 		}
 		if len(result.Symbols) == 0 {
 			searchRequest.Mode, searchRequest.Query = "question", *request.Query
-			result, err = b.Reader.Index.Search(ctx, searchRequest)
+			hintRequest := searchRequest
+			if goQuestion && relationFocus {
+				hintRequest.AuthorizePath = func(ctx context.Context, worktree, name, digest string, epoch int64) error {
+					if err := checkPath(ctx, worktree, name, digest, epoch); err != ErrAuthority {
+						return err
+					}
+					return errLocateHintPathDenied
+				}
+			}
+			result, err = b.searchLocateEvidenceSymbols(ctx, hintRequest, relationFocus)
+			hintDenied := isLocateHintPathDenied(err)
+			if goQuestion && relationFocus && (hintDenied || err == nil && !hasLocateScreenCandidate(searchRequest.Query, result)) {
+				blocks, goErr := b.locateGoQuestion(ctx, options, scope, searchRequest, request.RelationFocus)
+				if goErr != nil || blocks != nil {
+					return blocks, goErr
+				}
+			}
+			if hintDenied {
+				err = ErrAuthority
+			}
 		}
 	} else {
-		result, err = b.Reader.Index.Search(ctx, searchRequest)
+		result, err = b.searchLocateEvidenceSymbols(ctx, searchRequest, relationFocus)
 	}
 	if err != nil {
 		return nil, coreStoreError(err)
@@ -89,8 +115,12 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	if err != nil {
 		return nil, err
 	}
-	response.Coverage.ScopeDescription = "Numbered excerpts from a bounded static neighborhood."
-	appendGraphGap(&response, "BOUNDED_EVIDENCE", "Source excerpts cover selected indexed relations and declarations. Further results may exist.")
+	if relationFocus {
+		response.Coverage.ScopeDescription = "Candidate declarations from the published index."
+	} else {
+		response.Coverage.ScopeDescription = "Numbered excerpts from a bounded static neighborhood."
+		appendGraphGap(&response, "BOUNDED_EVIDENCE", "Source excerpts cover selected indexed relations and declarations. Further results may exist.")
+	}
 	if searchRequest.Mode == "question" {
 		appendGraphGap(&response, "LEXICAL_CANDIDATES", "Question matching ranks likely symbols. Check source before relying on a match.")
 	}
@@ -99,6 +129,10 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 	}
 	if result.Truncated {
 		appendGraphGap(&response, "CANDIDATES_LIMITED", "Narrow the lookup by file or symbol kind.")
+	}
+	if relationFocus {
+		appendLocateRelationAmbiguity(&response, result)
+		return b.locateRelations(ctx, request, response, scope, searchRequest, result.Symbols)
 	}
 	data := response.Data.(model.LocateData)
 	groups := make([][]model.LocatedExcerpt, 0, len(result.Symbols))
@@ -166,6 +200,62 @@ func (b *CoreBackend) locateEvidence(ctx context.Context, principal app.CorePrin
 			return blocks, err
 		}
 		data.Excerpts = data.Excerpts[:len(data.Excerpts)-1]
+	}
+}
+
+func (b *CoreBackend) searchLocateEvidenceSymbols(ctx context.Context, request search.Request, relationFocus bool) (search.Result, error) {
+	request.Limit = min(locateEvidenceRootLimit, request.Limit)
+	if relationFocus {
+		request.QuestionPathHints = request.Mode == "question"
+		if request.Mode == "exact" && strings.ContainsAny(request.Query, ".#") {
+			request.Qualified = true
+			result, err := b.Reader.Index.Search(ctx, request)
+			if err != nil || len(result.Symbols) != 0 || result.Truncated {
+				return result, err
+			}
+			request.Qualified = false
+		}
+	}
+	return b.Reader.Index.Search(ctx, request)
+}
+
+func isLocateHintPathDenied(err error) bool {
+	// SQLite joins the query error with cleanup errors. Only a lone path
+	// denial permits the independent Go read.
+	for err != errLocateHintPathDenied {
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			return false
+		}
+		causes := joined.Unwrap()
+		if len(causes) != 1 {
+			return false
+		}
+		err = causes[0]
+	}
+	return true
+}
+
+func hasLocateScreenCandidate(question string, result search.Result) bool {
+	if len(result.Symbols) == 0 || result.Symbols[0].Source == nil {
+		return false
+	}
+	name := strings.ToLower(result.Symbols[0].Source.Path)
+	ext := path.Ext(name)
+	switch ext {
+	case ".ts", ".tsx", ".cts", ".mts":
+	default:
+		return false
+	}
+	terms, titles := search.QuestionTerms(question)
+	stem := strings.TrimSuffix(path.Base(name), ext)
+	return slices.ContainsFunc(titles, func(title string) bool { return strings.Contains(name, title) }) ||
+		slices.ContainsFunc(terms, func(term search.QuestionTerm) bool { return term.IsPathHint() && term.Text == stem })
+}
+
+func appendLocateRelationAmbiguity(response *model.Response, result search.Result) {
+	if result.Ambiguous {
+		appendGraphGap(response, "LOCATE_RELATION_AMBIGUOUS", "More than one indexed symbol may match. Narrow by file or use a qualified name.")
 	}
 }
 

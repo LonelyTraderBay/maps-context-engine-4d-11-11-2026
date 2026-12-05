@@ -283,24 +283,11 @@ func (a *BoundCoreAuthority) AuthorizeResponse(ctx context.Context, p app.CorePr
 		}
 	case model.LocateData:
 		query, ok := request.(model.LocateRequest)
-		if !ok || len(data.Excerpts) > 0 && query.Mode != "evidence" {
+		if !ok || len(data.Excerpts) > 0 && query.Mode != "evidence" || len(data.Relations) > 0 && (query.Mode != "evidence" || query.RelationFocus == "") {
 			return ErrAuthority
 		}
-		for _, excerpt := range data.Excerpts {
-			if err := checkRef(excerpt.SourceRef); err != nil {
-				return err
-			}
-		}
-		for _, item := range data.Candidates {
-			if err := checkGraph(item.Ref); err != nil {
-				return err
-			}
-			if err := checkRefs(item.SourceRefs); err != nil {
-				return err
-			}
-			if err := checkEvidence(item.EvidenceRefs); err != nil {
-				return err
-			}
+		if err := authorizeLocateDataRefs(data, checkGraph, checkRefs); err != nil {
+			return err
 		}
 	case model.GraphData:
 		wanted, ok := request.(model.GraphQueryRequest)
@@ -502,4 +489,37 @@ func refIdentity(ref model.GraphRef) (model.GraphIdentity, bool) {
 		}
 	}
 	return model.GraphIdentity{}, false
+}
+
+func authorizeLocateDataRefs(data model.LocateData, checkGraph func(model.GraphRef) error, checkRefs func([]model.SourceRef) error) error {
+	for _, r := range data.Relations {
+		if err := checkGraph(&r.From.Ref); err != nil {
+			return err
+		}
+		if err := checkGraph(&r.To.Ref); err != nil {
+			return err
+		}
+		if err := checkRefs([]model.SourceRef{r.From.SourceRef, r.To.SourceRef, r.Site}); err != nil {
+			return err
+		}
+	}
+	for _, x := range data.Excerpts {
+		if err := checkRefs([]model.SourceRef{x.SourceRef}); err != nil {
+			return err
+		}
+	}
+	for _, c := range data.Candidates {
+		if err := checkGraph(c.Ref); err != nil {
+			return err
+		}
+		if err := checkRefs(c.SourceRefs); err != nil {
+			return err
+		}
+		for _, e := range c.EvidenceRefs {
+			if err := checkRefs(e.SourceRefs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -24,7 +24,9 @@ func (o windowsStoreMaintenance) withProviderCapture(ctx context.Context, captur
 	use func(*paths.Root, string) error) (resultErr error) {
 	if !model.ValidUUID(capture.Generation) || capture.Snapshot == nil || use == nil ||
 		capture.ManifestName != "mce4d-provider-"+capture.Generation+".json" ||
-		capture.ProgramName != "worker.cjs" && capture.ProgramName != "worker.py" || len(capture.Program) > 1<<20 || len(capture.Manifest) > 1<<20 {
+		capture.ProgramName != "worker.cjs" && capture.ProgramName != "worker.py" &&
+			(capture.ProgramName != "" || len(capture.Program) != 0) ||
+		len(capture.Program) > 1<<20 || len(capture.Manifest) > 1<<20 {
 		return ErrProfileInput
 	}
 	manifest := capture.Snapshot.Manifest()
@@ -69,8 +71,12 @@ func (o windowsStoreMaintenance) withProviderCapture(ctx context.Context, captur
 		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, input.Close()) }()
-	if err := writeWindowsScratchFile(ctx, scratch, o.files.acl, []string{capture.ProgramName}, capture.Program); err != nil {
-		return err
+	programPath := ""
+	if capture.ProgramName != "" {
+		if err := writeWindowsScratchFile(ctx, scratch, o.files.acl, []string{capture.ProgramName}, capture.Program); err != nil {
+			return err
+		}
+		programPath = filepath.Join(dir, capture.ProgramName)
 	}
 	if err := writeWindowsScratchFile(ctx, input, o.files.acl, []string{capture.ManifestName}, capture.Manifest); err != nil {
 		return err
@@ -85,5 +91,5 @@ func (o windowsStoreMaintenance) withProviderCapture(ctx context.Context, captur
 	if err := cache.Check(ctx); err != nil {
 		return err
 	}
-	return errors.Join(use(input, filepath.Join(dir, capture.ProgramName)), cache.Check(ctx))
+	return errors.Join(use(input, programPath), cache.Check(ctx))
 }

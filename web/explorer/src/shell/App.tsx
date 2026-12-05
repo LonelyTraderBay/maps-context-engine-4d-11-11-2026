@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
 import { createExplorerClient, ExplorerRequestError } from '../api/client.ts';
-import { sourceKey } from '../api/source.ts';
+import { readPinnedSource, sourceKey } from '../api/source.ts';
 import type { FileRef, GraphNode, ScopeVector, StatusData } from '../index.ts';
 import { verifyScopeDigest } from '../index.ts';
 import { GraphPane } from './GraphPane.tsx';
 import { DirectoryPane } from './DirectoryPane.tsx';
 import { FlowRootSearch } from './FlowRootSearch.tsx';
-import { emptyGraph, extendNeighborhood, groupVariableEdges, hardNodes, loadGraph, loadNeighborhood } from './map.ts';
+import { emptyGraph, extendNeighborhood, groupVariableEdges, hardNodes, loadDirectory, loadGraph, loadNeighborhood, readExactSymbol } from './map.ts';
 import type { DirectoryEntry, DisplayEdge, RelationDirection, RelationFilter } from './map.ts';
-import { selectionReducer, initialSelection, retainGraphChoice } from './selection.ts';
+import { selectionReducer, initialSelection, rebindGraphChoice, retainGraphChoice, sharedGraphAuthority } from './selection.ts';
 import type { SelectionAction } from './selection.ts';
 import { explain, SourcePane } from './SourcePane.tsx';
 import { Splitter } from './Splitter.tsx';
@@ -22,6 +22,12 @@ import { FlowPanel } from '../features/flow/FlowPanel.tsx';
 import type { FlowSelection } from '../features/flow/data.ts';
 
 const workspacePollMs = 2000;
+const watchAuthorityNotice = 'Phạm vi hoặc quyền đọc đã thay đổi. Hãy chọn lại ký hiệu trong index hiện tại.';
+type PreparedGraphSource = { key: string; content: string };
+
+function invalidatesWatchScope(reason: ExplorerRequestError): boolean {
+  return reason.status === 401 || ['CURSOR_INVALID', 'SNAPSHOT_EXPIRED', 'STORE_REPLACED'].includes(reason.code);
+}
 
 function Binding({ status, scope }: { status: StatusData | null; scope: ScopeVector | null }) {
   const member = scope?.members[0] ?? status?.registered_scopes[0];
@@ -38,6 +44,7 @@ export function App() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [watchSelectionNotice, setWatchSelectionNotice] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<StatusData | null>(null);
   const [scope, setScope] = useState<ScopeVector | null>(null);
   const [graph, setGraph] = useState(emptyGraph);
@@ -52,14 +59,21 @@ export function App() {
   const [flow, setFlow] = useState<{ scope: string; root: GraphNode } | null>(null);
   const [previewBookmark, setPreviewBookmark] = useState<{ scope: string; node: string | null } | null>(null);
   const [manualMappings, setManualMappings] = useState(false);
-  const [selection, dispatch] = useReducer(selectionReducer, initialSelection);
+  const [selection, setSelection] = useState(initialSelection);
+  const latestSelection = useRef(initialSelection);
   const [preparedSource, setPreparedSource] = useState<{ selectionID: string; content: string } | null>(null);
-  const [preparedFlow, setPreparedFlow] = useState<{ key: string; content: string } | null>(null);
+  const [preparedGraphSource, setPreparedGraphSource] = useState<PreparedGraphSource | null>(null);
   const work = useRef<AbortController | null>(null);
   const graphReady = useRef(false);
   const pollError = useRef<string | null>(null);
   const flowButton = useRef<HTMLButtonElement | null>(null);
   const selectionOrder = useRef(0);
+
+  const dispatch = useCallback((action: SelectionAction) => {
+    // Keep user actions visible to the running Watch poll before React paints.
+    latestSelection.current = selectionReducer(latestSelection.current, action);
+    setSelection(latestSelection.current);
+  }, []);
 
   function beginSelection() {
     const revision = ++selectionOrder.current;
@@ -68,8 +82,9 @@ export function App() {
 
   function manualSelection(action: SelectionAction) {
     selectionOrder.current++;
+    setWatchSelectionNotice(null);
     setPreparedSource(null);
-    setPreparedFlow(null);
+    setPreparedGraphSource(null);
     setEdgeChoice(null);
     dispatch(action);
   }
@@ -90,6 +105,7 @@ export function App() {
     setManualMappings(false);
     setBusy(false);
     setError(message);
+    setWatchSelectionNotice(null);
     setWorkspace(null);
     setScope(null);
     setGraph(emptyGraph);
@@ -100,9 +116,9 @@ export function App() {
     setNeighborhood(null);
     setEdgeChoice(null);
     setPreparedSource(null);
-    setPreparedFlow(null);
+    setPreparedGraphSource(null);
     dispatch({ type: 'scope', digest: null });
-  }, [client]);
+  }, [client, dispatch]);
 
   const sessionError = useCallback((reason: unknown) => {
     if (reason instanceof ExplorerRequestError && reason.status === 401) {
@@ -118,6 +134,7 @@ export function App() {
       pollError.current = null;
       setBusy(true);
       setError(null);
+      setWatchSelectionNotice(null);
     }
     return job;
   }
@@ -141,7 +158,7 @@ export function App() {
     }
     setError(null);
     setEdgeChoice(null);
-    setPreparedFlow(null);
+    setPreparedGraphSource(null);
     setPreparedSource(content === null ? null : { selectionID: value.selectionID, content });
     dispatch({ type: 'preview', node: node.node_id, value });
   }
@@ -183,7 +200,7 @@ export function App() {
     setError(null);
     setEdgeChoice(null);
     setPreparedSource(null);
-    setPreparedFlow({ key: scope.vector_digest + sourceKey(value.source), content: value.content });
+    setPreparedGraphSource({ key: scope.vector_digest + sourceKey(value.source), content: value.content });
     dispatch({ type: 'choose', node: value.node.node_id });
     dispatch({ type: 'mapping-range', node: value.node.node_id, source: value.source });
   }
@@ -191,10 +208,23 @@ export function App() {
   function discardScopeSelections() {
     selectionOrder.current++;
     setPreparedSource(null);
-    setPreparedFlow(null);
+    setPreparedGraphSource(null);
     setFlow(null);
     setPreviewBookmark(null);
     setEdgeChoice(null);
+  }
+
+  function closeWatchScope(message: string) {
+    if (latestSelection.current.position !== -1) setWatchSelectionNotice(message);
+    discardScopeSelections();
+    dispatch({ type: 'scope', digest: null });
+    graphReady.current = false;
+    setScope(null);
+    setGraph(emptyGraph);
+    setFileFocus(null);
+    setNeighborhood(null);
+    setFindingFlow(false);
+    setPreview(false);
   }
 
   async function observeWorkspace(job: AbortController) {
@@ -385,19 +415,115 @@ export function App() {
   const pollWorkspace = useEffectEvent(async () => {
     if (work.current || document.hidden) return;
     const job = begin(false);
-    const order = selectionOrder.current;
+    const authorityChanged = (next: ScopeVector | null) =>
+      scope?.kind === 'single' && next?.kind === 'single' && scope.vector_digest !== next.vector_digest &&
+      !sharedGraphAuthority(scope, next);
     try {
       const { status, next } = await observeWorkspace(job);
-      if (graphReady.current && next?.vector_digest === scope?.vector_digest && status.index_state === workspace?.index_state) {
+      const currentViewReady = graphReady.current || fileFocus !== null || neighborhood !== null;
+      if (currentViewReady && next?.vector_digest === scope?.vector_digest && status.index_state === workspace?.index_state) {
         const resolved = pollError.current;
         if (resolved !== null) setError(current => current === resolved ? null : current);
         pollError.current = null;
         return;
       }
-      const page = next && status.index_state === 'published' ? await loadGraph(client, next, job.signal) : emptyGraph;
+      const lostAuthority = authorityChanged(next);
+      if (lostAuthority) closeWatchScope(watchAuthorityNotice);
+      let page = next && status.index_state === 'published' ? await loadGraph(client, next, job.signal) : emptyGraph;
       job.signal.throwIfAborted();
-      const retain = order === selectionOrder.current ? retainGraphChoice(scope, next, chosen, node, page.nodes) : undefined;
+      let retain;
+      let selectionNotice = null;
+      let verifiedSource: PreparedGraphSource | null = null;
+      async function confirmScopeAfterDenial() {
+        const observed = await observeWorkspace(job);
+        if (observed.next?.vector_digest === next?.vector_digest && observed.status.index_state === status.index_state) return true;
+        if (authorityChanged(observed.next)) closeWatchScope(watchAuthorityNotice);
+        return false;
+      }
+      while (next && status.index_state === 'published') {
+        const current = latestSelection.current;
+        const choice = current.history[current.position];
+        const previousNode = graph.nodes.find(item => item.node_id === choice?.node) ?? null;
+        retain = retainGraphChoice(scope, next, choice, previousNode, page.nodes);
+        if (retain) {
+          const retainedNodeID = retain.node;
+          const ref = page.nodes.find(item => item.node_id === retainedNodeID)?.source_refs[retain.source];
+          let content;
+          try {
+            if (ref) content = await readPinnedSource(client, next, ref, job.signal);
+          } catch (reason) {
+            job.signal.throwIfAborted();
+            if (reason instanceof ExplorerRequestError) {
+              if (invalidatesWatchScope(reason)) throw reason;
+              if (reason.status === 403 && !await confirmScopeAfterDenial()) return;
+            }
+          }
+          const latest = latestSelection.current;
+          if (choice !== latest.history[latest.position]) continue;
+          if (ref && content !== undefined) {
+            verifiedSource = { key: next.vector_digest + sourceKey(ref), content };
+          } else {
+            retain = undefined;
+            selectionNotice = 'Chưa xác minh được nguồn của ký hiệu.';
+          }
+          break;
+        }
+        const target = rebindGraphChoice(scope, next, choice, previousNode);
+        if (!target) break;
+        const inOverview = page.nodes.some(item => item.ref.kind === 'symbol' && item.ref.symbol_id === target.ref.symbol_id);
+        const terminal = page.cursor === null && page.pendingNodes === 0 && !page.viewportFull &&
+          !page.coverage?.gaps.some(gap => gap.code === 'GRAPH_PROJECTION_LIMIT');
+        const complete = terminal && page.coverage?.status === 'supported_scope_complete';
+        if (complete || inOverview || page.nodes.length >= hardNodes) {
+          selectionNotice = complete && !inOverview ? 'Ký hiệu không còn trong chỉ mục.' : 'Chưa xác minh được ký hiệu.';
+          break;
+        }
+        let exact;
+        let fileAbsent = false;
+        let denied = false;
+        const absentFromInventory = async () => {
+          const parent = target.path.slice(0, Math.max(0, target.path.lastIndexOf('/')));
+          const { listing, complete: inventoryComplete } = await loadDirectory(client, next, parent, null, job.signal);
+          return inventoryComplete && !listing.entries.some(entry => entry.path === target.path);
+        };
+        try {
+          if (terminal) {
+            fileAbsent = await absentFromInventory().catch(reason => {
+              job.signal.throwIfAborted();
+              if (reason instanceof ExplorerRequestError && (invalidatesWatchScope(reason) || reason.status === 403)) throw reason;
+              return false;
+            });
+          }
+          if (!fileAbsent) {
+            try {
+              exact = await readExactSymbol(client, next, target.ref, target.serviceID, job.signal);
+            } catch (reason) {
+              // The exact graph query currently returns INVALID_ARGUMENT for a missing symbol.
+              if (!(reason instanceof ExplorerRequestError && reason.status === 400 && reason.code === 'INVALID_ARGUMENT')) throw reason;
+            }
+            if (!terminal && !exact) fileAbsent = await absentFromInventory();
+          }
+        } catch (reason) {
+          // Scope and session failures invalidate more than the selected symbol.
+          if (reason instanceof ExplorerRequestError) {
+            if (invalidatesWatchScope(reason)) throw reason;
+            denied = reason.status === 403;
+          }
+        }
+        job.signal.throwIfAborted();
+        if (denied && !await confirmScopeAfterDenial()) return;
+        const latest = latestSelection.current;
+        if (choice !== latest.history[latest.position]) continue;
+        if (exact && !page.nodes.some(item => item.node_id === exact.node_id) &&
+            retainGraphChoice(scope, next, choice, previousNode, [exact])) {
+          page = { ...page, nodes: [...page.nodes, exact] };
+          continue;
+        }
+        selectionNotice = fileAbsent ? 'Ký hiệu không còn trong chỉ mục.' : 'Chưa xác minh được ký hiệu.';
+        break;
+      }
       discardScopeSelections();
+      setPreparedGraphSource(verifiedSource);
       setPreview(false);
       setWorkspace(status);
       setScope(next);
@@ -407,6 +533,7 @@ export function App() {
       setFindingFlow(false);
       setBrowsing(Boolean(next && (browsing || fileFocus || page.coverage?.gaps.some(gap => gap.code === 'GRAPH_PROJECTION_LIMIT'))));
       setError(null);
+      setWatchSelectionNotice(current => selectionNotice ?? (lostAuthority || !scope ? current : null));
       pollError.current = null;
       dispatch({ type: 'scope', digest: next?.vector_digest ?? null, ...(retain ? { retain } : {}) });
       graphReady.current = true;
@@ -415,6 +542,9 @@ export function App() {
       if (reason instanceof ExplorerRequestError && reason.status === 403) {
         endSession(explain(reason));
       } else {
+        if (reason instanceof ExplorerRequestError && reason.status !== 401 && invalidatesWatchScope(reason)) {
+          closeWatchScope('Chưa xác minh được ký hiệu vì snapshot không còn hợp lệ.');
+        }
         pollError.current = explain(reason);
         failed(job, reason);
       }
@@ -437,8 +567,8 @@ export function App() {
 
   const selectedSource = chosen?.mappingSource ?? chosen?.preview?.match.source_refs[0] ?? node?.source_refs[chosen?.source ?? 0];
   const exactFlow = scope && flow?.scope === scope.vector_digest ? flow : null;
-  const flowSource = selectedSource && scope && preparedFlow?.key === scope.vector_digest + sourceKey(selectedSource)
-    ? preparedFlow.content : null;
+  const graphSource = selectedSource && scope && preparedGraphSource?.key === scope.vector_digest + sourceKey(selectedSource)
+    ? preparedGraphSource.content : null;
   const contextLocator = node && scope ? selectionLocator(node.ref, scope, selectedSource) : null;
   const edgeEndpoints = edgeChoice ? [edgeChoice.edge.from_node_id, edgeChoice.edge.to_node_id]
     .map(id => graph.nodes.find(item => item.node_id === id)?.label || id) : undefined;
@@ -514,6 +644,7 @@ export function App() {
             onClick={() => dispatch({ type: 'pane', value: 'right' })}>{exactFlow ? 'Flow và nguồn' : 'Nguồn'}</button>
         </nav>
       </div>
+      {watchSelectionNotice && !chosen && <p className="notice notice--partial" role="status">{watchSelectionNotice}</p>}
       <div className="workspace" data-pane={selection.compactPane}
         style={{ '--graph-share': width + '%' } as CSSProperties}>
         {findingFlow && scope ? <FlowRootSearch key={scope.vector_digest}
@@ -563,7 +694,8 @@ export function App() {
             detail={selection.detail} edges={relations}
             onRange={index => edgeChoice ? setEdgeChoice({ ...edgeChoice, source: index }) : manualSelection({ type: 'range', index })}
             onDetail={value => dispatch({ type: 'detail', value })}
-            preparedSource={flowSource ?? (preparedSource && preparedSource.selectionID === chosen?.preview?.selectionID ? preparedSource.content : null)}
+            preparedSource={edgeChoice ? null : graphSource ??
+              (preparedSource && preparedSource.selectionID === chosen?.preview?.selectionID ? preparedSource.content : null)}
             onSessionError={sessionError} {...(chosen?.preview ? { preview: chosen.preview } : {})}
             {...(chosen?.mappingSource ? { mappingSource: chosen.mappingSource } : {})} />
           {node && !edgeChoice && scope && client.contextEnabled() &&

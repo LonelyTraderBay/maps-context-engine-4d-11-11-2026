@@ -26,10 +26,14 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type configFixture struct{}
+type configFixture struct{ maxOutputBytes int }
 
-func (configFixture) Read(context.Context, int) ([]byte, bool, error) {
-	return []byte(`{"schema_version":1,"core":{"max_output_bytes":4096}}`), true, nil
+func (c configFixture) Read(context.Context, int) ([]byte, bool, error) {
+	maxBytes := c.maxOutputBytes
+	if maxBytes == 0 {
+		maxBytes = 4096
+	}
+	return fmt.Appendf(nil, `{"schema_version":1,"core":{"max_output_bytes":%d}}`, maxBytes), true, nil
 }
 func (configFixture) Set(context.Context, []byte, int) (ports.RuntimeConfigWriteResult, error) {
 	return ports.RuntimeConfigWriteResult{}, errors.New("fixture is read-only")
@@ -48,6 +52,7 @@ func (authorityFixture) AuthorizeResponse(context.Context, app.CorePrincipal, st
 }
 
 type backendFixture struct {
+	locate  func(model.LocateRequest, app.CoreCallOptions) ([][]byte, error)
 	calls   atomic.Int32
 	started chan struct{}
 	stopped chan struct{}
@@ -94,8 +99,11 @@ func (b *backendFixture) WorkspaceStatus(ctx context.Context, _ app.CorePrincipa
 	}
 	return best, nil
 }
-func (b *backendFixture) Locate(context.Context, app.CorePrincipal, model.LocateRequest, app.CoreCallOptions) ([][]byte, error) {
+func (b *backendFixture) Locate(_ context.Context, _ app.CorePrincipal, r model.LocateRequest, o app.CoreCallOptions) ([][]byte, error) {
 	b.calls.Add(1)
+	if b.locate != nil {
+		return b.locate(r, o)
+	}
 	return nil, app.ErrCoreUnsupported
 }
 func (b *backendFixture) ContextPack(context.Context, app.CorePrincipal, model.PackRequest, app.CoreCallOptions) ([][]byte, error) {
@@ -498,5 +506,84 @@ func TestStdioProcessUsesOnlyProtocolFrames(t *testing.T) {
 	started = false
 	if err != nil || len(rest) != 0 || stderr.Len() != 0 {
 		t.Fatalf("stdio process leaked output or failed: %v", err)
+	}
+}
+
+func TestSDKLocateRelationsDualCompatibility(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	digest := strings.Repeat("a", 64)
+	scope := model.ScopeVector{Kind: "single", CatalogIncarnation: id, UnavailableMembers: []model.MemberUnavailable{}, Members: []model.ScopeMember{{WorktreeID: id, ProfileID: digest, GenerationID: id, IndexIncarnation: id, RecordsIncarnation: id, SnapshotDigest: digest, PolicyDigest: digest, BindingRevision: 1, RecordEpoch: 1, PolicyEpoch: 1}}}
+	var err error
+	scope.VectorDigest, err = model.ComputeScopeVectorDigest(scope, 32768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan model.LocateRequest, 2)
+	backend := &backendFixture{locate: func(r model.LocateRequest, o app.CoreCallOptions) ([][]byte, error) {
+		requests <- r
+		zero := int64(0)
+		data := model.LocateData{Operation: "locate", Candidates: []model.Candidate{}}
+		if r.RelationFocus != "" {
+			source := model.SourceRef{WorktreeID: id, ProfileID: digest, GenerationID: id, Path: "site.ts", ContentHash: digest, Range: model.ByteRange{EndByte: 3}}
+			caller := model.LocateRelationEndpoint{QualifiedName: "app.caller", SourceRef: source, Ref: model.SymbolRef{Kind: "symbol", SymbolID: "caller", GraphIdentity: model.GraphIdentity{WorktreeID: id, ProfileID: digest, GenerationID: id}}}
+			target := caller
+			target.QualifiedName, target.Ref.SymbolID = "app.run", "target"
+			data.Candidates = []model.Candidate{{Name: "run", QualifiedName: target.QualifiedName, Ref: &target.Ref, SourceRefs: []model.SourceRef{source}, EvidenceRefs: []model.EvidenceRef{}}}
+			data.Excerpts = []model.LocatedExcerpt{{StartLine: 1, Content: "run", SourceRef: source}}
+			data.Relations = []model.LocateRelation{{From: caller, To: target, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", Site: source}}
+		}
+		response := model.Response{SchemaVersion: 1, RequestID: o.RequestID, Status: "ok", Scope: &scope, Freshness: model.Freshness{Status: "not_checked", Scope: "none", BufferScope: "disk_only", Consistency: "captured_bytes_with_observed_stability", SourceView: "indexed_snapshot"}, Coverage: model.Coverage{Status: "unknown", Capabilities: []model.Capability{}, Gaps: []model.Gap{}, ScopeDescription: "fixture"}, Readiness: "needs_context", Data: data, Pagination: model.Pagination{EnumerationComplete: true, RequiredPending: &zero, OptionalPending: &zero}, Budget: model.Budget{DeliveryMode: o.DeliveryMode, MaxOutputBytes: o.MaxOutputBytes}, Warnings: []model.Gap{}}
+		response.Pagination.ReturnedCount = int64(len(data.Candidates))
+		_, blocks, err := model.SettleSerializedBudget(response.Budget, func(n int64) ([][]byte, error) {
+			response.Budget.SerializedBytes = n
+			raw, err := json.Marshal(response)
+			return [][]byte{raw, raw}, err
+		})
+		return blocks, err
+	}}
+	ctx := context.Background()
+	config, err := app.NewRuntimeConfigService(ctx, configFixture{maxOutputBytes: 16384}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := app.NewCoreService(config, authorityFixture{}, backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := New(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := fixtureClient(t, server)
+	list, err := client.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != 6 {
+		t.Fatalf("tools list: %v", err)
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "mce4d_locate" {
+			for _, hint := range []string{"match", "relation_focus", "candidate.ref", "mce4d_context_pack"} {
+				if !strings.Contains(tool.Description, hint) {
+					t.Errorf("missing %s in locate description", hint)
+				}
+			}
+		}
+	}
+	for _, focus := range []string{"", "callers"} {
+		args := map[string]any{"mode": "evidence", "query": "target"}
+		if focus != "" {
+			args["match"] = "question"
+			args["relation_focus"] = focus
+		}
+		result, err := client.CallTool(ctx, &sdk.CallToolParams{Name: "mce4d_locate", Arguments: args})
+		if err != nil || result.IsError {
+			t.Fatalf("call failed: %v, %+v", err, result)
+		}
+		if data, ok := delivered(t, "mce4d_locate", result).Data.(model.LocateData); !ok || (len(data.Relations) == 1) != (focus != "") {
+			t.Fatal("unexpected response")
+		}
+		request := <-requests
+		if request.RelationFocus != focus || focus != "" && request.Match != "question" {
+			t.Fatalf("lost options: %+v", request)
+		}
 	}
 }

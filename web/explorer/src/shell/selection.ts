@@ -66,29 +66,46 @@ export function selectionReducer(state: Selection, action: SelectionAction): Sel
   }
 }
 
-export function retainGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
-  node: GraphNode | null, nodes: readonly GraphNode[]): GraphChoice | undefined {
-  if (!choice || choice.preview || choice.mappingSource || node?.ref.kind !== 'symbol' ||
-      prior?.kind !== 'single' || next?.kind !== 'single' || prior.catalog_incarnation !== next.catalog_incarnation) return;
+export function sharedGraphAuthority(prior: ScopeVector | null, next: ScopeVector | null) {
+  if (prior?.kind !== 'single' || next?.kind !== 'single' || prior.catalog_incarnation !== next.catalog_incarnation) return;
   const [from] = prior.members;
   const [to] = next.members;
-  if (!from || !to || from.generation_id === to.generation_id || from.worktree_id !== to.worktree_id ||
+  if (!from || !to || from.worktree_id !== to.worktree_id ||
       from.profile_id !== to.profile_id ||
       from.index_incarnation !== to.index_incarnation || from.records_incarnation !== to.records_incarnation ||
       from.policy_digest !== to.policy_digest || from.policy_epoch !== to.policy_epoch ||
       from.binding_revision !== to.binding_revision || from.record_epoch !== to.record_epoch ||
       from.service_id !== to.service_id) return;
+  return { from, to };
+}
 
-  const ref = node.ref;
+export function rebindGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
+  node: GraphNode | null) {
+  if (!choice || choice.preview || choice.mappingSource || node?.ref.kind !== 'symbol') return;
+  const authority = sharedGraphAuthority(prior, next);
+  if (!authority || authority.from.generation_id === authority.to.generation_id) return;
+  const { to } = authority;
   const source = node.source_refs[choice.source];
   if (!source) return;
+  return { ref: { ...node.ref, generation_id: to.generation_id, worktree_id: to.worktree_id,
+    profile_id: to.profile_id }, path: source.path, range: source.range, serviceID: to.service_id };
+}
+
+export function retainGraphChoice(prior: ScopeVector | null, next: ScopeVector | null, choice: Choice | undefined,
+  node: GraphNode | null, nodes: readonly GraphNode[]): GraphChoice | undefined {
+  const target = rebindGraphChoice(prior, next, choice, node);
+  if (!target || !node) return;
+  const { ref, path, range } = target;
   const matches = nodes.filter(item => item.ref.kind === 'symbol' && item.ref.symbol_id === ref.symbol_id &&
     item.label === node.label && item.kind === node.kind);
   const [match] = matches;
   if (!match || matches.length !== 1) return;
   const location = match.source_refs.map((value, index) => ({ value, index })).filter(({ value }) =>
-    value.path === source.path && value.worktree_id === to.worktree_id && value.profile_id === to.profile_id &&
-    value.generation_id === to.generation_id);
-  const [retained] = location;
-  if (retained && location.length === 1) return { node: match.node_id, source: retained.index };
+    value.path === path && value.worktree_id === ref.worktree_id && value.profile_id === ref.profile_id &&
+    value.generation_id === ref.generation_id);
+  const oldLocations = node.source_refs.filter(value => value.path === path);
+  const matching = location.length === 1 && oldLocations.length === 1 ? location : location.filter(({ value }) =>
+    value.range.start_byte === range.start_byte && value.range.end_byte === range.end_byte);
+  const [retained] = matching;
+  if (retained && matching.length === 1) return { node: match.node_id, source: retained.index };
 }

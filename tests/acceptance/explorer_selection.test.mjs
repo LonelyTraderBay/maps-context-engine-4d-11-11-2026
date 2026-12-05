@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initialSelection, retainGraphChoice, selectionReducer as select } from '../../web/explorer/src/shell/selection.ts';
+import { initialSelection, retainGraphChoice, selectionReducer as select, sharedGraphAuthority } from '../../web/explorer/src/shell/selection.ts';
 import { selectionLocator } from '../../web/explorer/src/shell/context_locator.ts';
 import { layout } from '../../web/explorer/src/features/graph/layout.ts';
 
@@ -38,18 +38,22 @@ test('Explorer selection is scoped to the current graph digest', () => {
   assert.equal(select(changed, { type: 'history', delta: 1 }), changed);
 });
 
-test('automatic graph refresh retains an exact selection in the new generation only', () => {
+test('automatic graph refresh retains an exact selection in the new generation only', async t => {
   const binding = { worktree_id: 'worktree', profile_id: 'profile', policy_digest: 'policy', policy_epoch: 1,
     binding_revision: 2, record_epoch: 0, service_id: null, index_incarnation: 'index', records_incarnation: 'records' };
   const scope = generation => ({ kind: 'single', catalog_incarnation: 'catalog', vector_digest: generation,
     members: [{ ...binding, generation_id: generation }] });
-  const node = (generation, hash) => ({ node_id: generation, ref: { kind: 'symbol', symbol_id: 'symbol' },
-    label: 'Read', kind: 'function', source_refs: [{ ...binding, generation_id: generation, path: 'entry.ps1', content_hash: hash }] });
-  const oldNode = node('previous', 'old-source');
-  const newNode = node('current', 'new-source');
+  const node = (generation, hash, ranges) => ({ node_id: generation, ref: { kind: 'symbol', symbol_id: 'symbol' },
+    label: 'Read', kind: 'function', source_refs: ranges.map(([start_byte, end_byte]) => ({
+      ...binding, generation_id: generation, path: 'entry.ps1', content_hash: hash, range: { start_byte, end_byte },
+    })) });
+  const oldNode = node('previous', 'old-source', [[10, 20]]);
+  const newNode = node('current', 'new-source', [[15, 25]]);
   const previous = scope('previous');
   const current = scope('current');
   const choice = { node: oldNode.node_id, source: 0 };
+  assert.deepEqual(sharedGraphAuthority(previous, previous), { from: previous.members[0], to: previous.members[0] });
+  assert.deepEqual(sharedGraphAuthority(previous, current), { from: previous.members[0], to: current.members[0] });
   const retain = retainGraphChoice(previous, current, choice, oldNode, [newNode]);
   assert.deepEqual(retain, { node: newNode.node_id, source: 0 });
   const state = select({ ...initialSelection, scope: 'previous', history: [choice], position: 0 },
@@ -61,10 +65,26 @@ test('automatic graph refresh retains an exact selection in the new generation o
   assert.equal(retainGraphChoice(previous, current, choice, oldNode, [newNode, newNode]), undefined);
   assert.equal(retainGraphChoice(previous, current, choice, oldNode, [{ ...newNode, label: 'Renamed' }]), undefined);
   assert.equal(retainGraphChoice(previous, current, { ...choice, mappingSource: oldNode.source_refs[0] }, oldNode, [newNode]), undefined);
-  for (const changed of [{ policy_epoch: 2 }, { binding_revision: 3 }, { index_incarnation: 'restored' }]) {
+  for (const changed of [{ policy_digest: 'new-policy' }, { policy_epoch: 2 }, { binding_revision: 3 },
+    { index_incarnation: 'restored' }, { service_id: 'service' }]) {
     const revised = { ...current, members: [{ ...current.members[0], ...changed }] };
+    assert.equal(sharedGraphAuthority(previous, revised), undefined);
     assert.equal(retainGraphChoice(previous, revised, choice, oldNode, [newNode]), undefined);
   }
+
+  const previousFragments = node('previous', 'old-source', [[10, 20], [20, 30]]);
+  const secondFragment = { node: previousFragments.node_id, source: 1 };
+  const retainSecond = ranges => retainGraphChoice(previous, current, secondFragment, previousFragments,
+    [node('current', 'new-source', ranges)]);
+  await t.test('retains the same byte range when same-file fragments are reordered', () => {
+    assert.deepEqual(retainSecond([[20, 30], [10, 20]]), { node: 'current', source: 0 });
+    assert.deepEqual(retainSecond([[20, 30]]), { node: 'current', source: 0 });
+  });
+  await t.test('does not substitute a different same-file byte range', () => {
+    assert.equal(retainSecond([[10, 20]]), undefined);
+    assert.equal(retainSecond([[20, 31]]), undefined);
+    assert.equal(retainSecond([[20, 30], [20, 30]]), undefined);
+  });
 });
 
 test('Preview keeps different instances of one graph node in history and drops stale scope and duplicate selection', () => {
