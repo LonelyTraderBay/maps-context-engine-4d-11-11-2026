@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"testing"
@@ -186,6 +187,170 @@ func TestLocateRelationResponseRechecksEndpointPolicy(t *testing.T) {
 	}
 }
 
+func TestLocateRelationSuggestsExactOmittedCaller(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const caller = "routes.ts#/orders"
+	callee := "review-orders-screen"
+	var facts []model.RelationFact
+	for i := range 5 {
+		id := "order-screen"
+		if i == 4 {
+			id = "orders-route"
+		}
+		start := int64(20 + i)
+		facts = append(facts, model.RelationFact{RelationID: fmt.Sprintf("call-%d", i), SourceSymbolID: id,
+			TargetSymbolID: &callee, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts",
+			Range: model.ByteRange{StartByte: start, EndByte: start + 1}})
+	}
+	registry, err := contracts.LoadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, site string
+		disclose   bool
+		deny       bool
+	}{
+		{name: "existing site file", site: "routes.ts", disclose: true},
+		{name: "new site file", site: "unique.go"},
+		{name: "denied site file", site: "unique.go", deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts[4].SitePath = tc.site
+			backend, base, scope := publishLocateRootsFixture(t, ctx, facts...)
+			if tc.deny {
+				scope.Binding.Policy.DeniedGlobs = []string{tc.site}
+			}
+			locate := func(query, focus string) model.Response {
+				t.Helper()
+				options := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 20480, DeliveryMode: "mcp_dual"}
+				request := model.LocateRequest{Mode: "evidence", Query: &query, Limit: 1, RelationFocus: focus}
+				blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, request, options, scope, base)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire, err := registry.DecodeResponse(contracts.MCP, "mce4d_locate", blocks[0], 20480, 4)
+				if err != nil || model.ValidateDeliveredBytes(wire.Budget, blocks) != nil {
+					t.Fatalf("invalid delivered wire: %v", err)
+				}
+				return wire
+			}
+			wire := locate("RunScreen", "callers")
+			data := wire.Data.(model.LocateData)
+			if len(data.Relations) != 4 || len(data.Excerpts) != 1 {
+				t.Fatalf("expected four retained proofs with one excerpt, got %d relations and %d excerpts", len(data.Relations), len(data.Excerpts))
+			}
+			for i, r := range data.Relations {
+				if r.From.Ref.SymbolID != "order-screen" || r.Site.Range != facts[i].Range {
+					t.Fatalf("unexpected relation at %d: %+v", i, r)
+				}
+			}
+			var reason string
+			for _, gap := range wire.Coverage.Gaps {
+				if gap.Code == "LOCATE_RELATION_LIMITED" {
+					reason = gap.Reason
+				}
+			}
+			if got := strings.Contains(reason, "relation_focus=dependencies") && strings.Contains(reason, caller); got != tc.disclose {
+				t.Fatalf("unexpected recovery reason %q", reason)
+			}
+			if !tc.disclose {
+				return
+			}
+			followup := locate(caller, "dependencies").Data.(model.LocateData)
+			if len(followup.Relations) != 1 || followup.Relations[0].From.QualifiedName != caller || followup.Relations[0].To.Ref.SymbolID != callee {
+				t.Fatalf("exact dependencies missed the omitted edge: %+v", followup.Relations)
+			}
+		})
+	}
+}
+
+func TestLocateRelationHintPreservesFittedProofs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	callee := "review-orders-screen"
+	edge := model.RelationFact{RelationID: "call", SourceSymbolID: "order-screen", TargetSymbolID: &callee, Kind: "CALLS_DIRECT", EvidenceKind: "type_resolved", SitePath: "routes.ts", Range: model.ByteRange{StartByte: 20, EndByte: 29}}
+	backend, base, scope := publishLocateRootsFixture(t, ctx, edge)
+	query := "RunScreen"
+	lookup := model.LocateRequest{Mode: "evidence", Query: &query, Limit: 1, RelationFocus: "callers"}
+	opts := app.CoreCallOptions{RequestID: "11111111-1111-4111-8111-111111111111", MaxOutputBytes: 20480, DeliveryMode: "mcp_dual"}
+	blocks, err := backend.locateEvidence(ctx, app.CorePrincipal{}, lookup, opts, scope, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := contracts.LoadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(blocks [][]byte) model.Response {
+		t.Helper()
+		r, err := registry.DecodeResponse(contracts.MCP, "mce4d_locate", blocks[0], 20480, 4)
+		if err != nil || model.ValidateDeliveredBytes(r.Budget, blocks) != nil {
+			t.Fatalf("invalid delivered wire: %v", err)
+		}
+		return r
+	}
+	response := decode(blocks)
+	data := response.Data.(model.LocateData)
+	first := locateRelationProof{relation: data.Relations[0], excerpt: data.Excerpts[0]}
+	response.Data = model.LocateData{Operation: data.Operation, Candidates: data.Candidates}
+	var proofs []locateRelationProof
+	for i := range 4 {
+		p := first
+		p.relation.Site.Range = model.ByteRange{StartByte: 20 + int64(i), EndByte: 21 + int64(i)}
+		proofs = append(proofs, p)
+	}
+	caller := func(id, name string) locateRelationProof {
+		p := first
+		p.relation.From.Ref.SymbolID = id
+		p.relation.From.QualifiedName = name
+		p.relation.From.SourceRef.Range = model.ByteRange{StartByte: 0, EndByte: 7}
+		return p
+	}
+	newFile := caller("new-file", "other.ts#NewFile")
+	newFile.relation.From.SourceRef.Path = "other.ts"
+	newCapture := caller("new-capture", "routes.ts#NewCapture")
+	newCapture.relation.Site.ContentHash = strings.Repeat("a", 64)
+	otherRoot := caller("different-target", "routes.ts#OtherRoot")
+	otherRoot.relation.To.Ref.SymbolID = "other-target"
+	const unicodeCaller = "routes.ts#/orders-\U000e0067"
+	proofs = append(proofs, first, newFile, newCapture, otherRoot,
+		caller("plain", "Unqualified"), caller("long", "routes.ts#"+strings.Repeat("a", 256)),
+		caller("control", "routes.ts#Bad\nName"), caller("blocked", "routes.ts#password=0123456789abcdef"),
+		caller("fifth", "routes.ts#FirstOmitted"), caller("repeat", "routes.ts#FirstOmitted"),
+		caller("sixth", unicodeCaller), caller("seventh", "routes.ts#ThirdOmitted"))
+	fit := func(scanner *policy.Scanner) [][]byte {
+		t.Helper()
+		blocks, err := fitLocateRelations(response, proofs, false, scanner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocks
+	}
+	plain := decode(fit(nil)).Data.(model.LocateData)
+	hinted := decode(fit(base.Scanner))
+	got := hinted.Data.(model.LocateData)
+	if len(plain.Relations) != 4 || !slices.Equal(got.Relations, plain.Relations) || !slices.Equal(got.Excerpts, plain.Excerpts) {
+		t.Fatal("hint changed retained relation order or excerpts")
+	}
+	const prefix = "Evidence limited. For omitted callers, try mode=evidence, relation_focus=dependencies and one exact query: "
+	i := slices.IndexFunc(hinted.Coverage.Gaps, func(g model.Gap) bool { return g.Code == "LOCATE_RELATION_LIMITED" })
+	if i < 0 || !strings.HasPrefix(hinted.Coverage.Gaps[i].Reason, prefix) || len(hinted.Coverage.Gaps[i].SourceRefs) != 0 {
+		t.Fatalf("wrong limited relation recovery: %+v", hinted.Coverage.Gaps)
+	}
+	queries := strings.TrimSuffix(strings.TrimPrefix(hinted.Coverage.Gaps[i].Reason, prefix), ".")
+	var exact []string
+	if err := json.Unmarshal([]byte("["+queries+"]"), &exact); err != nil || !slices.Equal(exact, []string{"routes.ts#FirstOmitted", unicodeCaller}) {
+		t.Fatalf("hint must contain full JSON query strings: %q: %v", queries, err)
+	}
+	response.Budget.MaxOutputBytes = decode(fit(nil)).Budget.SerializedBytes
+	tight := fit(nil)
+	if len(decode(tight).Data.(model.LocateData).Relations) != 4 || !slices.EqualFunc(tight, fit(base.Scanner), bytes.Equal) {
+		t.Fatal("optional hint displaced a retained proof or changed the tight-budget response")
+	}
+}
+
 func TestLocateRelationCompactProofAndCandidateAuthorization(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -254,7 +419,7 @@ func TestLocateRelationCompactProofAndCandidateAuthorization(t *testing.T) {
 			r.Budget.MaxOutputBytes = tc.cap
 			second := proof
 			second.relation.Kind = "CALLS_INTERFACE"
-			blocks, err := fitLocateRelations(r, []locateRelationProof{proof, second}, false)
+			blocks, err := fitLocateRelations(r, []locateRelationProof{proof, second}, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

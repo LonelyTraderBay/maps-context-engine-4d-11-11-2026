@@ -2,8 +2,11 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/LonelyTraderBay/maps-context-engine-4d-11-11-2026/internal/app"
@@ -130,7 +133,11 @@ func (b *CoreBackend) locateRelations(ctx context.Context, request model.LocateR
 	if len(proofs) == 0 && !slices.ContainsFunc(response.Coverage.Gaps, func(g model.Gap) bool { return g.Code == "LOCATE_RELATION_UNPROVEN" }) {
 		appendGraphGap(&response, "LOCATE_RELATION_UNPROVEN", "No verified relation in this scope.")
 	}
-	return fitLocateRelations(response, proofs, limited)
+	var callerQueryScanner *policy.Scanner
+	if n.Direction == "incoming" {
+		callerQueryScanner = base.Scanner
+	}
+	return fitLocateRelations(response, proofs, limited, callerQueryScanner)
 }
 
 func locateRelationEndpoints(m model.ScopeMember, view index.PublishedNeighborhood) map[string]model.LocateRelationEndpoint {
@@ -153,12 +160,12 @@ func locateRelationEndpoints(m model.ScopeMember, view index.PublishedNeighborho
 	return endpoints
 }
 
-func fitLocateRelations(response model.Response, proofs []locateRelationProof, limited bool) ([][]byte, error) {
+func fitLocateRelations(response model.Response, proofs []locateRelationProof, limited bool, callerQueryScanner *policy.Scanner) ([][]byte, error) {
 	base := response.Data.(model.LocateData)
 	candidates, snippets := base.Candidates, base.Excerpts
 	selected := proofs[:min(len(proofs), maxLocateRelations)]
 	limited = limited || len(proofs) > len(selected)
-	encode := func(selected []locateRelationProof, candidates []model.Candidate) ([][]byte, error) {
+	encode := func(selected []locateRelationProof, candidates []model.Candidate, final bool) ([][]byte, error) {
 		wire := response
 		data := model.LocateData{Operation: base.Operation, Candidates: candidates}
 		addExcerpt := func(x model.LocatedExcerpt) int {
@@ -189,7 +196,11 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 			wire.Pagination.OptionalPending = nil
 			wire.Pagination.LimitReason = &reason
 		}
-		return encodeResponse(wire)
+		blocks, err := encodeResponse(wire)
+		if err == nil && final && limited && callerQueryScanner != nil {
+			blocks = addLocateCallerHint(wire, data.Relations, proofs, callerQueryScanner, blocks)
+		}
+		return blocks, err
 	}
 	marked, compact := false, false
 	for {
@@ -197,7 +208,7 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 			appendGraphGap(&response, "LOCATE_RELATION_LIMITED", "Evidence limited.")
 			marked = true
 		}
-		blocks, err := encode(selected, candidates)
+		blocks, err := encode(selected, candidates, true)
 		if !errors.Is(err, contextpack.ErrBudgetTooSmall) {
 			return blocks, err
 		}
@@ -235,7 +246,7 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 			for _, proof := range proofs {
 				count := max(rootsNeeded, proof.rootIndex+1)
 				trial := append(selected, proof)
-				_, err := encode(trial, candidates[:count])
+				_, err := encode(trial, candidates[:count], false)
 				if errors.Is(err, contextpack.ErrBudgetTooSmall) {
 					continue
 				}
@@ -248,7 +259,7 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 				}
 			}
 			for len(candidates) > rootsNeeded {
-				blocks, err := encode(selected, candidates)
+				blocks, err := encode(selected, candidates, true)
 				if !errors.Is(err, contextpack.ErrBudgetTooSmall) {
 					return blocks, err
 				}
@@ -263,4 +274,60 @@ func fitLocateRelations(response model.Response, proofs []locateRelationProof, l
 			return nil, err
 		}
 	}
+}
+
+func addLocateCallerHint(response model.Response, delivered []model.LocateRelation, proofs []locateRelationProof, scanner *policy.Scanner, blocks [][]byte) [][]byte {
+	gap := slices.IndexFunc(response.Coverage.Gaps, func(g model.Gap) bool { return g.Code == "LOCATE_RELATION_LIMITED" })
+	if gap < 0 || len(delivered) == 0 {
+		return blocks
+	}
+	var queries []string
+	for _, proof := range proofs {
+		r := proof.relation
+		name := r.From.QualifiedName
+		if len(name) > 256 || !strings.ContainsAny(name, ".#") || strings.IndexFunc(name, unicode.IsControl) >= 0 || scanner.CheckContent([]byte(name)) != nil {
+			continue
+		}
+		quoted, _ := json.Marshal(name)
+		query := string(quoted)
+		if len(query) > 256 || slices.Contains(queries, query) {
+			continue
+		}
+		alreadyDelivered, filesChecked := false, false
+		for _, kept := range delivered {
+			if kept.To != r.To {
+				continue
+			}
+			if kept.From.Ref == r.From.Ref || kept.From.QualifiedName == name {
+				alreadyDelivered = true
+				break
+			}
+			// The final authority check rechecks these exact captured files.
+			files := []model.SourceRef{kept.From.SourceRef, kept.To.SourceRef, kept.Site}
+			covers := func(source model.SourceRef) bool {
+				source.Range = model.ByteRange{}
+				return slices.ContainsFunc(files, func(file model.SourceRef) bool {
+					file.Range = model.ByteRange{}
+					return source == file
+				})
+			}
+			filesChecked = filesChecked || covers(r.From.SourceRef) && covers(r.Site)
+		}
+		if alreadyDelivered || !filesChecked {
+			continue
+		}
+		queries = append(queries, query)
+		if len(queries) == 2 {
+			break
+		}
+	}
+	if len(queries) == 0 {
+		return blocks
+	}
+	response.Coverage.Gaps = slices.Clone(response.Coverage.Gaps)
+	response.Coverage.Gaps[gap].Reason += " For omitted callers, try mode=evidence, relation_focus=dependencies and one exact query: " + strings.Join(queries, ", ") + "."
+	if hinted, err := encodeResponse(response); err == nil {
+		return hinted
+	}
+	return blocks
 }
